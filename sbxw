@@ -9,16 +9,18 @@ die() {
 usage() {
     cat <<'EOF'
 Usage: sbxw ls
-       sbxw opencode [NAME] [--no-folder] [--attach PATH...] [--ro] [--once] [-- AGENT_ARGS...]
-       sbxw copilot  [NAME] [--no-folder] [--attach PATH...] [--ro] [--once] [-- AGENT_ARGS...]
+       sbxw opencode [NAME] [--gitea] [--no-folder] [--attach PATH...] [--ro] [--once] [-- AGENT_ARGS...]
+       sbxw copilot  [NAME] [--gitea] [--no-folder] [--attach PATH...] [--ro] [--once] [-- AGENT_ARGS...]
        sbxw attach NAME PATH... [--ro]
        sbxw detach NAME PATH...
        sbxw folders NAME
        sbxw -h | --help
 
 Commands:
-  ls          List all sandboxes in a menu. Up/Down (or k/j) moves, Enter opens
-              the highlighted sandbox, q or Esc cancels. Without an interactive
+  ls          List all sandboxes in a scrolling menu with their state, agent,
+              last use and folder. Up/Down (or k/j) move, PgUp/PgDn/Home/End
+              jump, / filters, Enter opens the highlighted sandbox, d deletes
+              it after confirmation, q or Esc cancels. Without an interactive
               terminal, prints the list and exits.
   opencode    Open or create an OpenCode sandbox.
   copilot     Open or create a Copilot sandbox.
@@ -44,6 +46,10 @@ Options for opencode and copilot:
               detached when the agent exits.
   -- ARGS     Pass ARGS to the agent, for example -- --continue for OpenCode
               or -- --resume for Copilot (resume the last Copilot conversation).
+  --gitea     Create the sandbox with the Gitea kit, so git over HTTPS, the
+              Gitea API and the tea CLI work against GITEA_HOST. Needs a Gitea
+              token: sbx secret set gitea. Only applies when the sandbox is
+              created. An existing sandbox without Gitea is not changed.
   -h, --help  Show this help.
 
 Options for attach:
@@ -71,6 +77,9 @@ a comment. Available settings:
   SBXW_MCP_SERVERS         MCP servers to load, space separated. Default xcode exa.
   SBXW_COPILOT_MODEL       Copilot default model. Default auto.
   SBXW_COPILOT_TIER        Copilot Auto tier: efficiency, balance, or intelligence. Default balance.
+  GITEA_HOST               Gitea host, such as git.example.com. Read from the environment, then
+                           this file. If neither has it, sbxw asks for it on the first --gitea
+                           and saves it here.
 EOF
 }
 
@@ -85,7 +94,8 @@ valid_name() {
 }
 
 config_file=${SBXW_CONFIG:-"${XDG_CONFIG_HOME:-$HOME/.config}/sbxw/config"}
-setting_keys=' SBXW_OPENCODE_MODEL SBXW_OPENCODE_PROVIDERS SBXW_MCP_SERVERS SBXW_COPILOT_MODEL SBXW_COPILOT_TIER '
+setting_keys=' SBXW_OPENCODE_MODEL SBXW_OPENCODE_PROVIDERS SBXW_MCP_SERVERS SBXW_COPILOT_MODEL SBXW_COPILOT_TIER GITEA_HOST '
+gitea_kit=docker.io/sbx/gitea:latest
 
 load_config() {
     local line key value
@@ -93,7 +103,7 @@ load_config() {
     while IFS= read -r line || [[ -n $line ]]; do
         line=${line%$'\r'}
         [[ $line =~ ^[[:space:]]*$ || $line =~ ^[[:space:]]*# ]] && continue
-        [[ $line =~ ^[[:space:]]*(SBXW_[A-Z_]+)[[:space:]]*=(.*)$ ]] ||
+        [[ $line =~ ^[[:space:]]*(SBXW_[A-Z_]+|GITEA_HOST)[[:space:]]*=(.*)$ ]] ||
             die "Invalid line in $config_file: $line"
         key=${BASH_REMATCH[1]}
         value=$(printf '%s' "${BASH_REMATCH[2]}" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
@@ -139,6 +149,14 @@ validate_settings() {
         efficiency|balance|intelligence) ;;
         *) die "SBXW_COPILOT_TIER must be efficiency, balance, or intelligence." ;;
     esac
+    if [[ -n ${GITEA_HOST:-} ]]; then
+        valid_gitea_host "$GITEA_HOST" ||
+            die "Invalid GITEA_HOST: $GITEA_HOST. Use a host name, optionally with a port, such as git.example.com."
+    fi
+}
+
+valid_gitea_host() {
+    [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$ ]]
 }
 
 opencode_provider_config() {
@@ -200,49 +218,344 @@ prompt_for_name() {
     done
 }
 
+# Writes KEY=value to the config file, replacing any earlier line for KEY.
+save_setting() {
+    local key=$1 value=$2 dir tmp
+    dir=$(dirname -- "$config_file")
+    mkdir -p -- "$dir"
+    tmp=$(mktemp "$dir/.sbxw-config.XXXXXX")
+    {
+        if [[ -f $config_file ]]; then
+            grep -v -E "^[[:space:]]*$key[[:space:]]*=" -- "$config_file" || true
+        fi
+        printf '%s=%s\n' "$key" "$value"
+    } > "$tmp"
+    mv -- "$tmp" "$config_file"
+}
+
+# Asks for GITEA_HOST when it is not set, then checks that a Gitea token is stored.
+prepare_gitea() {
+    local answer secrets
+    if [[ -z ${GITEA_HOST:-} ]]; then
+        [[ -t 0 && -t 2 ]] ||
+            die "GITEA_HOST is not set. Set it in the environment or in $config_file, for example GITEA_HOST=git.example.com."
+        while :; do
+            printf 'Gitea host, without https:// (for example git.example.com): ' >&2
+            IFS= read -r answer || die "Could not read the Gitea host."
+            answer=${answer//[[:space:]]/}
+            valid_gitea_host "$answer" && break
+            printf 'Use a host name, optionally with a port, such as git.example.com:3000.\n' >&2
+        done
+        GITEA_HOST=$answer
+        save_setting GITEA_HOST "$GITEA_HOST"
+        printf 'Saved GITEA_HOST=%s to %s.\n' "$GITEA_HOST" "$config_file" >&2
+    fi
+    secrets=$(sbx secret ls --service gitea -q) || die "Could not list secrets."
+    [[ -n $secrets ]] || die "No Gitea token is stored. Run: sbx secret set gitea"
+}
+
+# Prints on, off, or unknown: whether the sandbox was created with the Gitea kit.
+gitea_kit_state() {
+    local details
+    details=$(sbx inspect "$1" --json 2>/dev/null) &&
+        jq -e . <<<"$details" >/dev/null 2>&1 || { printf 'unknown'; return 0; }
+    if jq -e 'tostring | contains("sbx/gitea")' <<<"$details" >/dev/null 2>&1; then
+        printf 'on'
+    else
+        printf 'off'
+    fi
+}
+
 create_sandbox() {
+    local kit_args=()
+    if [[ -n $use_gitea ]]; then
+        prepare_gitea
+        kit_args=(--kit "$gitea_kit" --kit-arg "gitea.host=$GITEA_HOST")
+    fi
     printf 'Creating %s\n' "$name" >&2
     if [[ -n $no_folder ]]; then
-        sbx create --name "$name" "$agent"
+        sbx create --name "$name" ${kit_args[@]+"${kit_args[@]}"} "$agent"
     else
-        sbx create --name "$name" "$agent" "$workspace"
+        sbx create --name "$name" ${kit_args[@]+"${kit_args[@]}"} "$agent" "$workspace"
         primary=$workspace
     fi
 }
 
-choose_sandbox() {
-    local count=${#names[@]} index=0 lines=$((${#names[@]} + 2)) drawn= i key rest
-    printf '\033[?25l' >&2
-    while :; do
-        [[ -z $drawn ]] || printf '\033[%dA' "$lines" >&2
-        drawn=1
-        printf '\033[2K Up/Down move, Enter opens, q cancels\n' >&2
-        printf '\033[2K   %-24s %-10s %s\n' NAME AGENT FOLDER >&2
-        for ((i = 0; i < count; i++)); do
-            if ((i == index)); then
-                printf '\033[2K\033[7m > %-24s %-10s %s \033[0m\n' \
-                    "${names[i]}" "${agents[i]}" "${folders[i]}" >&2
+# Fills the sandbox arrays from the inventory, one entry per sandbox.
+build_rows() {
+    local n a s f p u h
+    names=() agents=() states=() folders=() used=() haystack=() gitea_states=()
+    while IFS=$'\t' read -r n a s f p u h; do
+        if [[ $p != - && ! -e $p ]]; then
+            f="$f (missing)"
+        fi
+        names+=("$n")
+        agents+=("$a")
+        states+=("$s")
+        folders+=("$f")
+        used+=("$u")
+        haystack+=("$h")
+        gitea_states+=("")
+    done < <(jq -r '.[] | (.workspaces // []) as $w
+        | (if ($w | length) == 0 then "(no folder)" elif ($w | length) == 1 then $w[0]
+            else $w[0] + " +" + (($w | length) - 1 | tostring) end) as $f
+        | [.name, .agent, (.status // "unknown"), $f,
+            (if ($w | length) == 0 then "-" else $w[0] end),
+            (if (.last_used_at // "") == "" then "-" else (.last_used_at[0:16] | sub("T"; " ")) end),
+            ((.name + " " + .agent + " " + $f) | ascii_downcase)] | @tsv' <<<"$inventory")
+}
+
+# Sets view to the indexes of the sandboxes that match filter.
+apply_filter() {
+    local i needle
+    needle=$(printf '%s' "$filter" | tr '[:upper:]' '[:lower:]')
+    view=()
+    for ((i = 0; i < ${#names[@]}; i++)); do
+        if [[ -z $needle || ${haystack[i]} == *"$needle"* ]]; then
+            view+=("$i")
+        fi
+    done
+}
+
+# Sets fitted to text cut to at most $1 characters, with a trailing ~.
+clip() {
+    fitted=$2
+    if ((${#2} > $1)); then
+        fitted="${2:0:$(($1 - 1))}~"
+    fi
+}
+
+# Like clip, but keeps the end of the text and marks the cut with leading dots.
+clip_tail() {
+    fitted=$2
+    if ((${#2} > $1)); then
+        fitted="...${2:$((${#2} - $1 + 3))}"
+    fi
+}
+
+# Reads one key into key: UP, DOWN, PGUP, PGDN, HOME, END, ENTER, ESC,
+# BACKSPACE, EOF, IGNORE, or the character itself.
+read_key() {
+    local k rest=
+    IFS= read -rsn1 k || { key=EOF; return 0; }
+    case $k in
+        $'\033')
+            IFS= read -rsn2 -t 1 rest || true
+            case $rest in
+                '[A'|'OA') key=UP ;;
+                '[B'|'OB') key=DOWN ;;
+                '[H'|'OH') key=HOME ;;
+                '[F'|'OF') key=END ;;
+                '[5'|'[6'|'[1'|'[4')
+                    IFS= read -rsn1 -t 1 _ || true
+                    case $rest in
+                        '[5') key=PGUP ;;
+                        '[6') key=PGDN ;;
+                        '[1') key=HOME ;;
+                        *) key=END ;;
+                    esac
+                    ;;
+                '') key=ESC ;;
+                *) key=IGNORE ;;
+            esac
+            ;;
+        '') key=ENTER ;;
+        $'\177'|$'\b') key=BACKSPACE ;;
+        *) key=$k ;;
+    esac
+}
+
+# Moves sel within the sandboxes in view. Uses the browse_sandboxes variables.
+move_selection() {
+    case $1 in
+        UP) ((count > 0)) && sel=$(((sel + count - 1) % count)) ;;
+        DOWN) ((count > 0)) && sel=$(((sel + 1) % count)) ;;
+        PGUP) sel=$((sel - page)); ((sel < 0)) && sel=0 ;;
+        PGDN) sel=$((sel + page)); ((sel >= count)) && sel=$((count - 1)) ;;
+        HOME) sel=0 ;;
+        END) sel=$((count - 1)) ;;
+    esac
+}
+
+leave_menu() {
+    printf '\033[?25h\033[?1049l' >&2
+    trap - EXIT
+}
+
+# Draws the whole menu in the alternate screen. Uses the browse_sandboxes variables.
+draw_menu() {
+    local i idx line name_part agent_part state_part used_part folder_part folder_w
+    folder_w=$((cols - 63))
+    ((folder_w < 10)) && folder_w=10
+    printf '\033[H\033[2K sbxw   %d sandboxes' "${#names[@]}" >&2
+    if [[ -n $filter || -n $filtering ]]; then
+        printf '   filter: %s%s   %d shown' "$filter" "${filtering:+_}" "${#view[@]}" >&2
+    fi
+    printf '\n\033[2K   %-22s %-9s %-9s %-16s %s\n' NAME AGENT STATE 'LAST USED' FOLDER >&2
+    for ((i = top; i < top + page; i++)); do
+        printf '\033[2K' >&2
+        if ((i < ${#view[@]})); then
+            idx=${view[i]}
+            clip 22 "${names[idx]}"; name_part=$fitted
+            clip 9 "${agents[idx]}"; agent_part=$fitted
+            clip 9 "${states[idx]}"; state_part=$fitted
+            clip 16 "${used[idx]}"; used_part=$fitted
+            clip_tail "$folder_w" "${folders[idx]}"; folder_part=$fitted
+            line=$(printf '%-22s %-9s %-9s %-16s %s' "$name_part" "$agent_part" \
+                "$state_part" "$used_part" "$folder_part")
+            if ((i == sel)); then
+                printf '\033[7m > %s \033[0m' "$line" >&2
             else
-                printf '\033[2K   %-24s %-10s %s\n' \
-                    "${names[i]}" "${agents[i]}" "${folders[i]}" >&2
+                printf '   %s' "$line" >&2
             fi
-        done
-        key=
-        IFS= read -rsn1 key || key=q
+        elif ((i == 0)); then
+            printf '   No sandboxes match the filter.' >&2
+        fi
+        printf '\n' >&2
+    done
+    line=
+    if ((${#view[@]} > 0)); then
+        idx=${view[sel]}
+        line="   Folder: ${folders[idx]}   Gitea: ${gitea_states[idx]:-unknown}"
+    fi
+    clip $((cols - 1)) "$line"
+    printf '\033[2K%s\n' "$fitted" >&2
+    clip $((cols - 1)) " $msg"
+    printf '\033[2K%s\n' "$fitted" >&2
+    if [[ -n $filtering ]]; then
+        line=" Type to filter   Enter keeps the filter   Esc clears it   Up/Down move"
+    else
+        line=" Up/Down move   PgUp/PgDn page   / filter   Enter open   d delete   q quit"
+    fi
+    clip $((cols - 1)) "$line"
+    printf '\033[2K%s\033[J' "$fitted" >&2
+}
+
+# Deletes one sandbox after the caller has confirmed. Returns 0 when deleted,
+# 1 when it was not deleted, and 2 when no sandboxes are left.
+delete_sandbox() {
+    local idx=$1 name typed err had_folder=
+    name=${names[idx]}
+    if [[ ${folders[idx]} == "(no folder)" ]]; then
+        msg="$name has no folder, so its files will be lost. Type $name to delete it:"
+        draw_menu
+        printf '\033[%d;1H\033[2K%s ' "$((rows - 2))" "$msg" >&2
+        printf '\033[?25h' >&2
+        IFS= read -r typed || typed=
+        printf '\033[?25l' >&2
+        if [[ $typed != "$name" ]]; then
+            msg="Nothing was deleted."
+            return 1
+        fi
+    else
+        had_folder=1
+    fi
+    if ! err=$(sbx rm --force "$name" 2>&1 >/dev/null); then
+        msg="Could not delete $name: $(printf '%s' "$err" | tail -n 1)"
+        return 1
+    fi
+    load_inventory
+    build_rows
+    apply_filter
+    if ((${#names[@]} == 0)); then
+        return 2
+    fi
+    msg="Deleted $name."
+    [[ -z $had_folder ]] || msg="Deleted $name. Its host folder was kept."
+    return 0
+}
+
+# Full-screen sandbox menu. Sets chosen to the selected index. Returns 0 when a
+# sandbox is opened, 1 when cancelled, and 2 when no sandboxes are left.
+browse_sandboxes() {
+    local sel=0 top=0 page=1 count=0 rows cols size idx status
+    local filter= filtering= msg= key
+    printf '\033[?1049h\033[?25l' >&2
+    trap leave_menu EXIT
+    apply_filter
+    while :; do
+        size=$(stty size 2>/dev/null) || size=
+        read -r rows cols <<<"${size:-24 80}"
+        page=$((rows - 6))
+        ((page < 1)) && page=1
+        count=${#view[@]}
+        ((sel >= count)) && sel=$((count - 1))
+        ((sel < 0)) && sel=0
+        ((sel < top)) && top=$sel
+        ((sel >= top + page)) && top=$((sel - page + 1))
+        ((top > count - page)) && top=$((count - page))
+        ((top < 0)) && top=0
+        if ((count > 0)); then
+            idx=${view[sel]}
+            [[ -n ${gitea_states[idx]} ]] || gitea_states[idx]=$(gitea_kit_state "${names[idx]}")
+        fi
+        draw_menu
+        read_key
+        msg=
+        if [[ $key == EOF ]]; then
+            leave_menu
+            return 1
+        fi
+        if [[ -n $filtering ]]; then
+            case $key in
+                ENTER) filtering= ;;
+                ESC) filter=; filtering=; apply_filter; sel=0; top=0 ;;
+                BACKSPACE) filter=${filter%?}; apply_filter; sel=0; top=0 ;;
+                UP|DOWN|PGUP|PGDN|HOME|END) move_selection "$key" ;;
+                IGNORE) ;;
+                *)
+                    if [[ $key == [[:print:]] ]]; then
+                        filter+=$key
+                        apply_filter
+                        sel=0
+                        top=0
+                    fi
+                    ;;
+            esac
+            continue
+        fi
         case $key in
-            $'\033')
-                rest=
-                IFS= read -rsn2 -t 1 rest || true
-                case $rest in
-                    '[A'|'OA') index=$(((index + count - 1) % count)) ;;
-                    '[B'|'OB') index=$(((index + 1) % count)) ;;
-                    *) printf '\033[?25h' >&2; return 1 ;;
-                esac
+            UP|DOWN|PGUP|PGDN|HOME|END) move_selection "$key" ;;
+            k) move_selection UP ;;
+            j) move_selection DOWN ;;
+            /) filtering=1 ;;
+            ENTER)
+                if ((count > 0)); then
+                    chosen=${view[sel]}
+                    leave_menu
+                    return 0
+                fi
                 ;;
-            k) index=$(((index + count - 1) % count)) ;;
-            j) index=$(((index + 1) % count)) ;;
-            '') chosen=$index; printf '\033[?25h' >&2; return 0 ;;
-            q|Q) printf '\033[?25h' >&2; return 1 ;;
+            ESC)
+                if [[ -n $filter ]]; then
+                    filter=; apply_filter; sel=0; top=0
+                else
+                    leave_menu
+                    return 1
+                fi
+                ;;
+            q|Q)
+                leave_menu
+                return 1
+                ;;
+            d|D)
+                if ((count > 0)); then
+                    idx=${view[sel]}
+                    msg="Delete ${names[idx]}? Press y to continue, any other key to cancel."
+                    draw_menu
+                    read_key
+                    if [[ $key == [yY] ]]; then
+                        status=0
+                        delete_sandbox "$idx" || status=$?
+                        if ((status == 2)); then
+                            leave_menu
+                            return 2
+                        fi
+                    else
+                        msg="Nothing was deleted."
+                    fi
+                fi
+                ;;
         esac
     done
 }
@@ -493,6 +806,7 @@ esac
 
 name=
 no_folder=
+use_gitea=
 attach_paths=()
 attach_ro=
 attach_once=
@@ -512,6 +826,9 @@ else
             --no-folder)
                 [[ $subcommand == launch ]] || die "--no-folder applies only to opencode and copilot."
                 no_folder=1; shift ;;
+            --gitea)
+                [[ $subcommand == launch ]] || die "--gitea applies only to opencode and copilot."
+                use_gitea=1; shift ;;
             --attach)
                 [[ $subcommand == launch ]] || die "--attach applies only to opencode and copilot. Use sbxw attach NAME PATH."
                 [[ $# -ge 2 && -n $2 ]] || die "--attach needs a folder path."
@@ -593,50 +910,45 @@ if [[ ${#resolved_paths[@]} -gt 0 ]]; then
     attach_paths=("${resolved_paths[@]}")
 fi
 
-inventory=$(sbx ls --json)
-if ! jq -e '
-    type == "array" and all(.[];
-        (.name | type == "string") and
-        (.agent | type == "string") and
-        ((.workspaces // []) | type == "array" and all(.[]; type == "string"))
-    )
-' <<<"$inventory" >/dev/null; then
-    die "Unexpected sbx ls --json format; expected the sbx 0.48+ sandbox array."
-fi
+load_inventory() {
+    inventory=$(sbx ls --json)
+    if ! jq -e '
+        type == "array" and all(.[];
+            (.name | type == "string") and
+            (.agent | type == "string") and
+            ((.workspaces // []) | type == "array" and all(.[]; type == "string"))
+        )
+    ' <<<"$inventory" >/dev/null; then
+        die "Unexpected sbx ls --json format; expected the sbx 0.48+ sandbox array."
+    fi
+}
+
+load_inventory
 workspace=$(pwd -P)
 
 if [[ $subcommand == ls ]]; then
-    names=()
-    agents=()
-    folders=()
-    while IFS=$'\t' read -r sandbox_name sandbox_agent sandbox_folders; do
-        if ((${#sandbox_folders} > 50)); then
-            sandbox_folders="...${sandbox_folders: -47}"
-        fi
-        names+=("$sandbox_name")
-        agents+=("$sandbox_agent")
-        folders+=("$sandbox_folders")
-    done < <(jq -r '.[] | [.name, .agent, ((.workspaces // []) | if length == 0 then "(no folder)" else join(", ") end)] | @tsv' <<<"$inventory")
-
+    build_rows
     if [[ ${#names[@]} -eq 0 ]]; then
         printf 'No sandboxes yet. Create one with: sbxw opencode NAME\n'
         exit 0
     fi
     if [[ ! -t 0 || ! -t 2 ]]; then
-        printf '%-24s %-10s %s\n' NAME AGENT FOLDER
+        printf '%-24s %-10s %-10s %-16s %s\n' NAME AGENT STATE 'LAST USED' FOLDER
         for ((i = 0; i < ${#names[@]}; i++)); do
-            printf '%-24s %-10s %s\n' "${names[i]}" "${agents[i]}" "${folders[i]}"
+            printf '%-24s %-10s %-10s %-16s %s\n' "${names[i]}" "${agents[i]}" \
+                "${states[i]}" "${used[i]}" "${folders[i]}"
         done
         exit 0
     fi
 
-    trap 'printf "\033[?25h" >&2; exit 130' INT
-    if ! choose_sandbox; then
-        trap - INT
-        printf 'Cancelled.\n' >&2
-        exit 0
-    fi
+    trap 'exit 130' INT
+    browse_status=0
+    browse_sandboxes || browse_status=$?
     trap - INT
+    case $browse_status in
+        1) printf 'Cancelled.\n' >&2; exit 0 ;;
+        2) printf 'No sandboxes left.\n' >&2; exit 0 ;;
+    esac
     agent=${agents[chosen]}
     name=${names[chosen]}
 elif [[ $subcommand == attach || $subcommand == detach || $subcommand == folders ]]; then
@@ -667,6 +979,13 @@ elif [[ -n $name ]]; then
             'first(.[] | select(.name == $name) | .agent)' <<<"$inventory")
         [[ $existing_agent == "$agent" ]] ||
             die "'$name' uses $existing_agent, not $agent. Run: sbxw $existing_agent $name"
+        if [[ -n $use_gitea ]]; then
+            case $(gitea_kit_state "$name") in
+                on) ;;
+                off) die "'$name' was created without Gitea. Gitea can only be added when a sandbox is created: run sbx rm $name, then sbxw $agent $name --gitea." ;;
+                *) die "Could not read the kits of '$name'." ;;
+            esac
+        fi
         primary=$(primary_folder "$name")
         if [[ -t 0 && -t 2 && ${#attach_paths[@]} -eq 0 ]]; then
             offer_folder=1

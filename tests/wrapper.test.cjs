@@ -38,7 +38,15 @@ if (args[0] === process.env.FAIL_COMMAND ||
     console.error('mock sbx failure');
     process.exit(17);
 }
-if (args[0] === 'ls') process.stdout.write(process.env.INVENTORY);
+if (args[0] === 'ls') process.stdout.write(fs.readFileSync(process.env.INVENTORY_FILE, 'utf8'));
+if (args[0] === 'rm') {
+    const names = args.slice(1).filter(a => !a.startsWith('-'));
+    const kept = JSON.parse(fs.readFileSync(process.env.INVENTORY_FILE, 'utf8'))
+        .filter(s => !names.includes(s.name));
+    fs.writeFileSync(process.env.INVENTORY_FILE, JSON.stringify(kept));
+}
+if (args[0] === 'inspect') process.stdout.write(process.env.INSPECT);
+if (args[0] === 'secret') process.stdout.write(process.env.SECRETS);
 if (args[0] === 'exec') {
     let rest = args.slice(1);
     let cwd = process.cwd();
@@ -102,11 +110,13 @@ if (args[0] === '--version') {
     const inventory = options.inventory
         ? options.inventory(workspace)
         : [{ name: 'Project-A', agent: 'opencode', workspaces: [workspace] }];
+    const inventoryFile = path.join(dir, 'inventory.json');
+    fs.writeFileSync(inventoryFile, JSON.stringify(inventory));
     const configFile = path.join(dir, 'sbxw.conf');
     if (options.config !== undefined) fs.writeFileSync(configFile, options.config);
     const inherited = { ...process.env };
     for (const key of Object.keys(inherited)) {
-        if (key.startsWith('SBXW_')) delete inherited[key];
+        if (key.startsWith('SBXW_') || key === 'GITEA_HOST') delete inherited[key];
     }
     const env = {
         ...inherited,
@@ -115,7 +125,9 @@ if (args[0] === '--version') {
         CALL_LOG: log,
         UPGRADE_LOG: upgrades,
         VERSION_FILE: version,
-        INVENTORY: JSON.stringify(inventory),
+        INVENTORY_FILE: inventoryFile,
+        INSPECT: '{"kits":[]}',
+        SECRETS: 'gitea\n',
         FAIL_COMMAND: '',
         FAIL_MCP: '',
         FAIL_UPGRADE: '',
@@ -417,15 +429,23 @@ for (const args of [['--help'], ['-h'], ['opencode', '--help'], ['ls', '--help']
 test('ls without a terminal prints the sandbox list and launches nothing', t => {
     const f = fixture(t, {
         inventory: () => [
-            { name: 'alpha', agent: 'opencode', workspaces: ['/one'] },
-            { name: 'beta', agent: 'copilot' },
+            { name: 'alpha', agent: 'opencode', workspaces: ['/one'], status: 'running', last_used_at: '2026-11-29T10:20:33Z' },
+            { name: 'beta', agent: 'copilot', status: 'stopped', last_used_at: null },
         ],
     });
     const result = f.run(['ls']);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /alpha\s+opencode\s+\/one/);
-    assert.match(result.stdout, /beta\s+copilot\s+\(no folder\)/);
+    assert.match(result.stdout, /NAME\s+AGENT\s+STATE\s+LAST USED\s+FOLDER/);
+    assert.match(result.stdout, /alpha\s+opencode\s+running\s+2026-11-29 10:20\s+\/one \(missing\)/);
+    assert.match(result.stdout, /beta\s+copilot\s+stopped\s+-\s+\(no folder\)/);
     assert.ok(!f.calls().some(c => ['run', 'create', 'exec'].includes(c[0])));
+});
+
+test('ls shows unknown state when sbx does not report one', t => {
+    const f = fixture(t, { inventory: w => [{ name: 'plain', agent: 'opencode', workspaces: [w] }] });
+    const result = f.run(['ls']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /plain\s+opencode\s+unknown/);
 });
 
 test('ls with no sandboxes says how to create one', t => {
@@ -847,6 +867,107 @@ test('help describes attach, detach, folders, and the launch options', t => {
     const result = f.run(['--help']);
     assert.equal(result.status, 0, result.stderr);
     for (const word of ['attach', 'detach', 'folders', '--attach', '--ro', '--once', '/etc/sbxw/attachments.json']) {
+        assert.ok(result.stdout.includes(word), `help should mention ${word}`);
+    }
+});
+
+const giteaKit = 'docker.io/sbx/gitea:latest';
+const giteaOn = '{"kits":[{"reference":"docker.io/sbx/gitea:latest"}]}';
+const inspects = f => f.calls().filter(c => c[0] === 'inspect');
+
+test('--gitea creates the sandbox with the Gitea kit and the host from the environment', t => {
+    const f = fixture(t, { inventory: () => [], env: { GITEA_HOST: 'git.example.com' } });
+    const result = f.run(['opencode', 'Dev', '--gitea']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(f.calls()[1], ['secret', 'ls', '--service', 'gitea', '-q']);
+    assert.deepEqual(f.calls()[2], ['create', '--name', 'dev', '--kit', giteaKit,
+        '--kit-arg', 'gitea.host=git.example.com', 'opencode', f.workspace]);
+});
+
+test('--gitea works with --no-folder', t => {
+    const f = fixture(t, { inventory: () => [], env: { GITEA_HOST: 'git.example.com' } });
+    assert.equal(f.run(['copilot', 'Dev', '--gitea', '--no-folder']).status, 0);
+    assert.deepEqual(f.calls()[2], ['create', '--name', 'dev', '--kit', giteaKit,
+        '--kit-arg', 'gitea.host=git.example.com', 'copilot']);
+});
+
+test('without --gitea the sandbox is created with no kit', t => {
+    const f = fixture(t, { inventory: () => [], env: { GITEA_HOST: 'git.example.com' } });
+    assert.equal(f.run(['opencode', 'Dev']).status, 0);
+    assert.ok(!f.calls().some(c => c.includes('--kit')));
+    assert.ok(!f.calls().some(c => c[0] === 'secret'));
+});
+
+test('GITEA_HOST from the config file is used when the environment has none', t => {
+    const f = fixture(t, { inventory: () => [], config: 'GITEA_HOST=git.config.example\n' });
+    assert.equal(f.run(['opencode', 'Dev', '--gitea']).status, 0);
+    assert.ok(f.calls().some(c => c.includes('gitea.host=git.config.example')));
+});
+
+test('the environment wins over GITEA_HOST in the config file', t => {
+    const f = fixture(t, {
+        inventory: () => [],
+        config: 'GITEA_HOST=git.config.example\n',
+        env: { GITEA_HOST: 'git.env.example' },
+    });
+    assert.equal(f.run(['opencode', 'Dev', '--gitea']).status, 0);
+    assert.ok(f.calls().some(c => c.includes('gitea.host=git.env.example')));
+});
+
+test('a host with a port is accepted', t => {
+    const f = fixture(t, { inventory: () => [], env: { GITEA_HOST: 'git.example.com:3000' } });
+    assert.equal(f.run(['opencode', 'Dev', '--gitea']).status, 0);
+    assert.ok(f.calls().some(c => c.includes('gitea.host=git.example.com:3000')));
+});
+
+for (const [title, options, args, message] of [
+    ['GITEA_HOST missing without a terminal', { inventory: () => [] },
+        ['opencode', 'Dev', '--gitea'], /GITEA_HOST is not set/],
+    ['no Gitea token stored', {
+        inventory: () => [], env: { GITEA_HOST: 'git.example.com', SECRETS: '' },
+    }, ['opencode', 'Dev', '--gitea'], /sbx secret set gitea/],
+    ['GITEA_HOST with a scheme', {
+        inventory: () => [], env: { GITEA_HOST: 'https://git.example.com' },
+    }, ['opencode', 'Dev', '--gitea'], /Invalid GITEA_HOST/],
+    ['GITEA_HOST with a path', {
+        inventory: () => [], config: 'GITEA_HOST=git.example.com/api\n',
+    }, ['opencode', 'Dev', '--gitea'], /Invalid GITEA_HOST/],
+    ['unknown key in the config file', { config: 'GITEA_BOGUS=1\n' },
+        ['opencode', 'Project-A'], /Invalid line/],
+    ['--gitea for a sandbox created without Gitea', {
+        env: { GITEA_HOST: 'git.example.com' },
+    }, ['opencode', 'Project-A', '--gitea'], /was created without Gitea/],
+    ['--gitea on attach', {}, ['attach', 'Project-A', '--gitea'], /applies only to opencode and copilot/],
+    ['--gitea on ls', {}, ['ls', '--gitea'], /ls takes no arguments/],
+]) {
+    test(`fails safely before any sandbox change: ${title}`, t => {
+        const f = fixture(t, options);
+        const result = f.run(args);
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, message);
+        assert.ok(!f.calls().some(c => ['create', 'run', 'mount', 'rm'].includes(c[0])));
+    });
+}
+
+test('an existing sandbox created with Gitea opens with --gitea', t => {
+    const f = fixture(t, { env: { INSPECT: giteaOn } });
+    const result = f.run(['opencode', 'Project-A', '--gitea']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(inspects(f)[0], ['inspect', 'Project-A', '--json']);
+    assert.equal(f.calls().at(-1)[0], 'run');
+});
+
+test('an existing sandbox opens without an inspect call when --gitea is not given', t => {
+    const f = fixture(t);
+    assert.equal(f.run(['opencode', 'Project-A']).status, 0);
+    assert.equal(inspects(f).length, 0);
+});
+
+test('help describes --gitea and GITEA_HOST', t => {
+    const f = fixture(t);
+    const result = f.run(['--help']);
+    assert.equal(result.status, 0, result.stderr);
+    for (const word of ['--gitea', 'GITEA_HOST', 'sbx secret set gitea', 'PgUp/PgDn', 'd deletes']) {
         assert.ok(result.stdout.includes(word), `help should mention ${word}`);
     }
 });

@@ -41,6 +41,7 @@ sbxw opencode assistant          # open or create "assistant" (OpenCode)
 sbxw copilot assistant           # open or create "assistant" (Copilot)
 sbxw opencode                    # prompt for a name, suggesting this folder's name
 sbxw opencode scratch --no-folder  # create "scratch" with no folder attached
+sbxw opencode work --gitea       # create "work" with Gitea access (see below)
 sbxw copilot assistant -- --resume # pass arguments to the agent after --
 sbxw opencode assistant --attach ~/docs  # also attach ~/docs for this launch
 sbxw attach assistant ~/shared --ro      # attach a folder to an existing sandbox
@@ -51,10 +52,31 @@ sbxw --help                      # full help
 
 ### `sbxw ls`
 
-Lists every sandbox with its agent and attached folder. Use **Up/Down** (or
-`k`/`j`) to move, **Enter** to open the highlighted sandbox, and **q** or
-**Esc** to cancel. When output is not a terminal (for example, piped to a
-file), it prints the list and exits without launching anything.
+Shows every sandbox in a full-screen menu with its state (`running`,
+`stopped`, and so on, as reported by `sbx`), agent, last use and primary
+folder. Long lists scroll, so the menu works with any number of sandboxes.
+
+| Key | Action |
+| --- | --- |
+| **Up/Down** or `k`/`j` | Move the selection (wraps around) |
+| **PgUp/PgDn**, **Home/End** | Jump a page, or to the first or last sandbox |
+| **/** | Filter by name, agent or folder. Type to narrow the list, **Enter** keeps the filter, **Esc** clears it |
+| **Enter** | Open the highlighted sandbox |
+| **d** | Delete the highlighted sandbox (see below) |
+| **q** or **Esc** | Cancel |
+
+The line under the list shows the highlighted sandbox's folder and whether it
+has Gitea. Those details come from `sbx inspect`, so they are read only for
+the highlighted sandbox, and the list itself does not start any sandbox.
+
+**Deleting.** Press **d**, then **y** to confirm. Any other key cancels. The
+deletion runs `sbx rm --force`, so it also stops a running sandbox. Its host
+folder is kept. A sandbox created with `--no-folder` has no host folder, and
+its files are lost, so after **y** you must type the sandbox's name and press
+Enter. Deleting also removes the sandbox's own secrets, as `sbx rm` does.
+
+When output is not a terminal (for example, piped to a file), `ls` prints the
+list and exits without launching anything or deleting anything.
 
 ### `sbxw opencode NAME` and `sbxw copilot NAME`
 
@@ -81,6 +103,36 @@ Creates a sandbox with no host folder (`sbx create --name NAME AGENT`). The
 agent starts in the template's working directory, and files there are deleted
 when the sandbox is removed. Use `sbx cp` to move files in or out. It has no
 effect on a sandbox that already exists.
+
+### `--gitea`
+
+Creates the sandbox with the [Gitea kit](https://docs.docker.com/ai/sandboxes/customize/kits),
+`docker.io/sbx/gitea:latest`. The kit gives the agent git over HTTPS, the
+Gitea API, and the `tea` CLI against your Gitea instance. The token stays on
+the host: the sandbox only sees a placeholder, and the proxy adds the real
+token to requests for your Gitea host.
+
+One-time setup:
+
+```bash
+sbx secret set gitea        # token with write:repository (add write:issue for issues and PRs)
+```
+
+`sbxw` needs the Gitea host, such as `git.example.com` or `git.example.com:3000`.
+It reads `GITEA_HOST` from the environment first, then from the config file. If
+neither has it, `sbxw` asks for it and saves it to the config file, with a
+message saying where.
+
+- `--gitea` applies only when a sandbox is created. It is opt-in: setting
+  `GITEA_HOST` by itself changes nothing.
+- The host is fixed at creation. To change it, or to add Gitea to a sandbox
+  that was created without it, run `sbx rm NAME` and create the sandbox again.
+  `sbxw` refuses `--gitea` on an existing sandbox that does not have the kit,
+  and does not delete anything itself.
+- Before creating the sandbox, `sbxw` stops if no Gitea token is stored, so
+  nothing is created without one.
+- The first time, `sbx` may ask you to approve the Gitea host for the sandbox.
+- Gitea sandboxes show `Gitea: on` in the `sbxw ls` details line.
 
 ### Agent arguments
 
@@ -135,6 +187,7 @@ SBXW_OPENCODE_PROVIDERS=openrouter
 SBXW_MCP_SERVERS=xcode exa
 SBXW_COPILOT_MODEL=auto
 SBXW_COPILOT_TIER=balance
+GITEA_HOST=git.example.com
 ```
 
 | Setting | Default | Meaning |
@@ -144,6 +197,7 @@ SBXW_COPILOT_TIER=balance
 | `SBXW_MCP_SERVERS` | `xcode exa` | MCP servers loaded on every launch, space separated. Each must be registered with `sbx mcp add`. |
 | `SBXW_COPILOT_MODEL` | `auto` | Default Copilot model. |
 | `SBXW_COPILOT_TIER` | `balance` | Copilot Auto tier: `efficiency`, `balance`, or `intelligence`. |
+| `GITEA_HOST` | none | Gitea host for `--gitea`, such as `git.example.com`. Unlike the others, it has no default and is not `SBXW_`-prefixed. The environment variable is read first, then this file. If neither has it, `sbxw` asks once and saves it here. |
 
 `SBX_XCODE_MCP` and `SBX_EXA_MCP` still set the default server names when
 `SBXW_MCP_SERVERS` is not set.

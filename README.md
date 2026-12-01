@@ -11,16 +11,19 @@ MCP servers must already be registered with `sbx mcp add`.
 bash install.sh
 ```
 
-Installs `sbxw` in `~/.local/bin` and removes the old `sbx-opencode` and
-`sbx-copilot` commands from that directory. Add the directory to your shell's
-`PATH` if necessary. To choose a different directory:
+Installs `sbxw` directly in `~/.local/bin/sbxw` (no symlinks) and copies its
+helper modules into `~/.local/share/sbxw/`. Also removes the old `sbx-opencode`
+and `sbx-copilot` commands from that directory. Add the bin directory to your
+shell's `PATH` if necessary. To choose a different directory:
 
 ```bash
 bash install.sh /your/bin
 ```
 
-No package dependencies are installed. Re-run the installer after changing
-the script. You can also run without installing: `bash sbxw --help`.
+The helper modules go into `share/sbxw` next to the bin directory's parent, so
+`/your/bin` gets `<parent>/share/sbxw/`. No package dependencies are installed.
+Re-run the installer after changing the script. You can also run without
+installing: `bash sbxw --help`.
 
 ## Uninstall
 
@@ -28,46 +31,63 @@ the script. You can also run without installing: `bash sbxw --help`.
 bash uninstall.sh
 ```
 
-Removes `sbxw` (and any leftover `sbx-opencode` or `sbx-copilot`) from
-`~/.local/bin`. For a custom directory, use `bash uninstall.sh /your/bin`.
+Removes `sbxw` and its library (and any leftover `sbx-opencode` or
+`sbx-copilot`) from `~/.local/bin` and `~/.local/share/sbxw`. For a custom
+directory, use `bash uninstall.sh /your/bin`.
 Safe to run again. Leaves the directory, shell `PATH`, Docker sandboxes, MCP
 registrations, and configuration unchanged.
 
 ## Commands
 
-```bash
-sbxw ls                          # pick a sandbox from a menu and open it
-sbxw opencode assistant          # open or create "assistant" (OpenCode)
-sbxw copilot assistant           # open or create "assistant" (Copilot)
-sbxw opencode                    # prompt for a name, suggesting this folder's name
-sbxw opencode scratch --no-folder  # create "scratch" with no folder attached
-sbxw opencode work --gitea       # create "work" with Gitea access (see below)
-sbxw copilot assistant -- --resume # pass arguments to the agent after --
-sbxw opencode assistant --attach ~/docs  # also attach ~/docs for this launch
-sbxw attach assistant ~/shared --ro      # attach a folder to an existing sandbox
-sbxw detach assistant ~/shared           # detach it again
-sbxw folders assistant                   # list the primary and attached folders
-sbxw --help                      # full help
-```
+### The interactive menu (`sbxw` and `sbxw ls`)
 
-### `sbxw ls`
+In a terminal, running `sbxw` (or `sbxw ls`) opens one unified menu for
+everything — no need to switch back and forth between `sbx` and `sbxw`:
 
-Shows every sandbox in a full-screen menu with its state (`running`,
-`stopped`, and so on, as reported by `sbx`), agent, last use and primary
-folder. Long lists scroll, so the menu works with any number of sandboxes.
+- **Sandboxes list**: shows every sandbox with its live status (`●` running,
+  `○` stopped), agent, last use, primary folder, Gitea state, and any locked
+  settings. Select a sandbox and press **Enter** to choose **Run**, **Edit
+  settings**, **Manage folders**, or **Delete** (or press **r**, **e**, or
+  **d** directly).
+- **+ New sandbox** (or **n**): guided creation wizard. Choose OpenCode or
+  Copilot, name, primary folder (or mountless), Gitea kit, model, OpenCode
+  default agent & theme, Copilot Auto tier, read-only `AGENTS.md` instructions
+  source, and MCP servers. Every chosen setting is locked onto that sandbox on
+  creation.
+- **Settings & Setup** (or **s**):
+  - **Global defaults**: edit `~/.config/sbxw/config` with live hints and
+    validation (models, providers, OpenCode default agent & theme, Copilot
+    tier, default MCPs, Gitea host).
+  - **Secrets & Gitea**: list stored secrets (`sbx secret ls`), run a guided
+    Gitea setup (sets `GITEA_HOST` and stores either the standard `gitea` kit
+    secret or a custom `sbx secret set-custom` host secret), add/update service
+    or custom secrets, import from environment, or remove secrets. Secret
+    values are entered directly into `sbx` and never stored by `sbxw`.
+  - **MCP servers**: view status (`sbx mcp ls`), pick default MCP servers,
+    register remote (`--url`) or local (`--command`) servers, authorize OAuth
+    (`sbx mcp auth`), inspect, or remove servers.
 
 | Key | Action |
 | --- | --- |
 | **Up/Down** or `k`/`j` | Move the selection (wraps around) |
-| **PgUp/PgDn**, **Home/End** | Jump a page, or to the first or last sandbox |
-| **/** | Filter by name, agent or folder. Type to narrow the list, **Enter** keeps the filter, **Esc** clears it |
-| **Enter** | Open the highlighted sandbox |
+| **PgUp/PgDn**, **Home/End** | Jump a page, or to the first or last item |
+| **/** | Filter sandboxes by name, agent or folder (**Enter** keeps, **Esc** clears) |
+| **Enter** | Open sandbox actions (Run / Edit / Folders / Delete), or activate menu item |
+| **r** | Run the highlighted sandbox immediately |
+| **e** | Edit the highlighted sandbox's locked settings |
+| **n** | Open the New sandbox wizard |
+| **s** | Open Settings & Setup (defaults, secrets, Gitea, MCPs) |
 | **d** | Delete the highlighted sandbox (see below) |
-| **q** or **Esc** | Cancel |
+| **q** or **Esc** | Back / quit |
 
-The line under the list shows the highlighted sandbox's folder and whether it
-has Gitea. Those details come from `sbx inspect`, so they are read only for
-the highlighted sandbox, and the list itself does not start any sandbox.
+**Per-sandbox locked settings.** Settings configured for a sandbox are saved in
+`~/.config/sbxw/sandboxes/NAME.env` (plain `KEY=value` data, never sourced, no
+secrets). Agent, primary folder, and Gitea kit are locked by Docker Sandboxes
+at creation and require recreating the sandbox to change. Everything else —
+model, OpenCode default agent and theme, Copilot Auto tier, MCP servers,
+read-only `AGENTS.md` instructions, and attached folders — can be changed
+anytime in **Edit settings**. Deleting a sandbox also removes its saved
+settings file.
 
 **Deleting.** Press **d**, then **y** to confirm. Any other key cancels. The
 deletion runs `sbx rm --force`, so it also stops a running sandbox. Its host
@@ -75,8 +95,28 @@ folder is kept. A sandbox created with `--no-folder` has no host folder, and
 its files are lost, so after **y** you must type the sandbox's name and press
 Enter. Deleting also removes the sandbox's own secrets, as `sbx rm` does.
 
-When output is not a terminal (for example, piped to a file), `ls` prints the
-list and exits without launching anything or deleting anything.
+Without an interactive terminal, `sbxw` prints usage and exits with status 2, and
+`sbxw ls` prints the plain sandbox table and exits 0.
+
+```bash
+sbxw                              # in a terminal: open the unified sbxw menu
+sbxw ls                          # same menu in a terminal; plain list when piped
+sbxw opencode assistant          # open or create "assistant" (OpenCode)
+sbxw copilot assistant           # open or create "assistant" (Copilot)
+sbxw opencode                    # reopen this folder's sandbox, or ask for a name
+sbxw opencode --new              # another sandbox for this folder: project-folder-2
+sbxw opencode scratch --no-folder  # create "scratch" with no folder attached
+sbxw opencode work --gitea       # create "work" with Gitea access (see below)
+sbxw copilot assistant -- --resume # pass arguments to the agent after --
+sbxw opencode assistant --attach ~/docs  # also attach ~/docs for this launch
+sbxw opencode docs --instructions ~/rules  # read-only AGENTS.md from ~/rules
+sbxw opencode assistant --model openrouter/openai/gpt-5  # model for this launch
+sbxw --profile work project-a    # launch with a saved profile
+sbxw attach assistant ~/shared --ro      # attach a folder to an existing sandbox
+sbxw detach assistant ~/shared           # detach it again
+sbxw folders assistant                   # list the primary and attached folders
+sbxw --help                      # full help
+```
 
 ### `sbxw opencode NAME` and `sbxw copilot NAME`
 
@@ -91,18 +131,62 @@ list and exits without launching anything or deleting anything.
   match exactly first, then by normalized lowercase name. Names are unique
   across agents, and must be at least two letters or numbers. `default` is
   reserved.
-- With no `NAME`, you are prompted. The suggested name is the current folder's
-  name, and Enter accepts it. A name that already exists is rejected and you
-  are asked again. To reopen an existing sandbox, give its name on the
-  command line.
+- With no `NAME`, `sbxw` reopens the most recently used sandbox of this agent
+  whose primary folder is the current folder. If there is none, you are
+  prompted. The suggested name is the current folder's name, and Enter accepts
+  it. A name that already exists is rejected and you are asked again.
 - Only one name is allowed. Arguments after `--` go to the agent unchanged.
+
+### `--new`
+
+Creates another sandbox for the same folder instead of reopening the one that
+exists. The name gets a numeric suffix when the name is taken:
+
+```bash
+sbxw opencode --new          # project-folder, then project-folder-2, -3, ...
+sbxw copilot Dev --new       # dev, or dev-2 if dev exists
+```
 
 ### `--no-folder`
 
 Creates a sandbox with no host folder (`sbx create --name NAME AGENT`). The
 agent starts in the template's working directory, and files there are deleted
 when the sandbox is removed. Use `sbx cp` to move files in or out. It has no
-effect on a sandbox that already exists.
+effect on a sandbox that already exists. It never reopens a sandbox from the
+current folder.
+
+### `--model`
+
+Uses another model for one launch: `sbxw opencode NAME --model MODEL` sets
+`SBXW_OPENCODE_MODEL`, and `sbxw copilot NAME --model MODEL` sets
+`SBXW_COPILOT_MODEL`. It takes the same characters as the settings.
+
+### Profiles
+
+A profile saves launch options under a name, so you can start the same setup
+again:
+
+```bash
+sbxw opencode --save-profile work --gitea --model openrouter/openai/gpt-5
+sbxw --profile work project-a            # open or create project-a with those options
+sbxw --profile work --no-folder scratch  # command-line flags add to the profile
+```
+
+- Profiles are `~/.config/sbxw/profiles/NAME.env` (or under
+  `$XDG_CONFIG_HOME/sbxw/profiles`), one `KEY=value` per line. Keys are `agent`
+  (`opencode` or `copilot`), `no-folder`, `gitea` (`true` or `false`), `model`,
+  `instructions`, and `instructions-mode`. Unknown keys are rejected.
+- Profiles are read, never run, and hold no secrets, scripts, or network rules.
+- `--save-profile` writes the options from the command and exits. It creates or
+  changes no sandbox, and a profile does not store a sandbox name.
+- A command-line `--model` overrides the profile's model. `--gitea` and
+  `--no-folder` can add to a profile, but cannot switch off a flag it sets.
+
+### herdr
+
+Inside herdr (when `HERDR_ENV=1` is set), the sbx command that starts
+the agent runs with `HERDR_AGENT` set to the agent's name. The variable is set
+on that command only. Other commands are unchanged.
 
 ### `--gitea`
 
@@ -172,6 +256,28 @@ with `sbx mount`, so the agent sees them at the same path as on your Mac.
 - **Limit.** `sbxw ls` shows only the primary folder. Use `sbxw folders NAME`
   to see attached folders, because listing them requires starting the sandbox.
 
+### Read-only instructions
+
+Gives the agent a folder's instructions without letting it change them:
+
+```bash
+sbxw opencode docs --instructions ~/Notes/rules                # the AGENTS.md in that folder
+sbxw copilot docs --instructions ~/Notes/rules --instructions-mode tree
+```
+
+- `file` (the default) uses `PATH/AGENTS.md`. `tree` combines every
+  `AGENTS.md` below `PATH` in path order, each under a comment that names its
+  file.
+- Each launch writes that content to a generated `AGENTS.md` in
+  `~/.cache/sbxw/instructions/<hash>/` (or under `$XDG_CACHE_HOME`), then
+  mounts that folder read-only. The source folder is never mounted, so the
+  agent cannot change it. The mount is removed when the agent exits.
+- OpenCode reads the generated file through its `instructions` list. Copilot
+  gets the folder in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, and reads it at the
+  start of a session, so an edit applies to the next session.
+- Profiles can store `instructions=` and `instructions-mode=`. A saved path is
+  made absolute.
+
 ## Settings
 
 Settings come from `~/.config/sbxw/config`, or from the file named by
@@ -194,7 +300,10 @@ GITEA_HOST=git.example.com
 | --- | --- | --- |
 | `SBXW_OPENCODE_MODEL` | `openrouter/anthropic/claude-haiku-5.5` | Default model for new OpenCode sessions. |
 | `SBXW_OPENCODE_PROVIDERS` | `openrouter` | Providers OpenCode may use, space separated. Other providers are denied. |
-| `SBXW_MCP_SERVERS` | `xcode exa` | MCP servers loaded on every launch, space separated. Each must be registered with `sbx mcp add`. |
+| `SBXW_OPENCODE_DEFAULT_AGENT` | none | Default OpenCode primary agent (for example `build` or `plan`). |
+| `SBXW_OPENCODE_THEME` | none | OpenCode TUI theme name via `OPENCODE_CLI_CONFIG_CONTENT` (for example `tokyonight`). |
+| `SBXW_OPENCODE_THEME_MODE` | none | OpenCode TUI color mode: `system`, `dark`, or `light`. |
+| `SBXW_MCP_SERVERS` | `xcode exa` | MCP servers loaded on every launch, space separated (or `none`). Each must be registered with `sbx mcp add`. |
 | `SBXW_COPILOT_MODEL` | `auto` | Default Copilot model. |
 | `SBXW_COPILOT_TIER` | `balance` | Copilot Auto tier: `efficiency`, `balance`, or `intelligence`. |
 | `GITEA_HOST` | none | Gitea host for `--gitea`, such as `git.example.com`. Unlike the others, it has no default and is not `SBXW_`-prefixed. The environment variable is read first, then this file. If neither has it, `sbxw` asks once and saves it here. |
@@ -259,14 +368,20 @@ SBXW_MCP_SERVERS="my-xcode my-exa" sbxw opencode assistant
 ## Tests
 
 ```bash
-node --test tests/wrapper.test.cjs
+TMPDIR=/tmp node --test tests/
 ```
 
-Tests use a mocked `sbx`, run the in-sandbox update steps against fake OpenCode
+`TMPDIR` must be set, because the tests create their fixtures under it. Tests use a mocked `sbx`, run the in-sandbox update steps against fake OpenCode
 and Copilot binaries, and exercise installation and uninstallation. The interactive
-`ls` menu needs a real terminal, so it is checked manually. Node is only a test
+`ls` menu and the launch form need a real terminal, so they are checked by hand;
+the form's keys and rows are also tested directly. Node is only a test
 dependency. Live Docker and MCP connectivity must be checked separately with
 your local daemon.
+
+Not yet verified against a live `sbx`. The tests cover these with the mock only:
+
+- `sbx exec -e`, which passes `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` to Copilot.
+- `sbx mount` on a stopped sandbox, for read-only instructions and `--attach`.
 
 ## References
 

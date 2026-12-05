@@ -30,6 +30,73 @@ function runLib(f, body, keys = '', env = {}) {
     });
 }
 
+test('instructions editor preloads a file, supports clearing, and cancels without saving', t => {
+    const f = fixture(t);
+    const src = path.join(f.dir, 'coding rules.txt');
+    fs.writeFileSync(src, 'Rules.\n');
+    const edit = `
+        set_styles
+        if configure_instructions_tui "$SOURCE_FILE"; then
+            printf 'saved:<%s>' "$picked_instructions_path"
+        else
+            printf 'cancelled'
+        fi`;
+    const kept = runLib(f, edit, '\n', { SOURCE_FILE: src });
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.equal(kept.stdout, `saved:<${src}>`);
+    const cleared = runLib(f, edit, '\x01\x0b\n', { SOURCE_FILE: src });
+    assert.equal(cleared.status, 0, cleared.stderr);
+    assert.equal(cleared.stdout, 'saved:<>');
+    const cancelled = runLib(f, edit, '\x1b', { SOURCE_FILE: src });
+    assert.equal(cancelled.status, 0, cancelled.stderr);
+    assert.equal(cancelled.stdout, 'cancelled');
+});
+
+test('path editing interprets arrows, delete, home, end and backspace rather than storing escapes', t => {
+    const f = fixture(t);
+    const result = runLib(f, `
+        set_styles
+        tui_edit_line "File path" "rules.tx"
+        printf '%s' "$prompt_value"
+    `, '\x1b[D\x1b[3~xt\x1b[H!\x1b[F\x7fT\n');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '!rules.txT');
+    assert.ok(!result.stdout.includes('\x1b'));
+});
+
+test('invalid file input remains editable on retry', t => {
+    const f = fixture(t);
+    const src = path.join(f.dir, 'guide.txt');
+    fs.writeFileSync(src, 'Rules.\n');
+    const result = runLib(f, `
+        set_styles
+        configure_instructions_tui "$SOURCE_FILE.bad"
+        printf '%s' "$picked_instructions_path"
+    `, '\nz\x7f\x7f\x7f\x7f\n', { SOURCE_FILE: src });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /must be a .md or .txt file/);
+    assert.equal(result.stdout, src);
+});
+
+test('legacy sandbox tree settings can be edited and re-saved as a single file', t => {
+    const f = fixture(t);
+    const src = path.join(f.dir, 'rules.txt');
+    fs.writeFileSync(src, 'Rules.\n');
+    const file = sandboxCfgFile(f, 'project-a');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `instructions=${f.workspace}\ninstructions-mode=tree\n`);
+    const result = runLib(f, `
+        set_styles
+        load_sandbox_config Project-A
+        configure_instructions_tui "$sbx_cfg_instructions"
+        sbx_cfg_instructions=$picked_instructions_path
+        save_sandbox_config Project-A
+    `, `\x01\x0b${src}\n`);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /folder-tree instructions are no longer supported/);
+    assert.equal(fs.readFileSync(file, 'utf8'), `instructions=${src}\n`);
+});
+
 test('global defaults set OpenCode default_agent and CLI theme/mode', t => {
     const f = fixture(t, {
         version: 'opencode v2.1.3',
@@ -65,8 +132,7 @@ test('per-sandbox locked settings apply to that sandbox without affecting others
         'theme=catppuccin',
         'theme-mode=light',
         'mcp-servers=xcode',
-        `instructions=${docs}`,
-        'instructions-mode=file',
+        `instructions=${path.join(docs, 'AGENTS.md')}`,
         '',
     ].join('\n'));
 
@@ -74,7 +140,7 @@ test('per-sandbox locked settings apply to that sandbox without affecting others
     const alphaCfg = openCodeConfig(f);
     assert.equal(alphaCfg.model, 'openrouter/openai/gpt-5');
     assert.equal(alphaCfg.default_agent, 'plan');
-    assert.ok(alphaCfg.instructions && alphaCfg.instructions.length === 1);
+    assert.ok(alphaCfg.instructions && alphaCfg.instructions.length === 2);
     assert.deepEqual(openCodeCliConfig(f), { theme: { name: 'catppuccin', mode: 'light' } });
     const alphaMcps = f.calls().filter(c => c[0] === 'mcp').map(c => c[2]);
     assert.deepEqual(alphaMcps, ['xcode']);
@@ -85,7 +151,7 @@ test('per-sandbox locked settings apply to that sandbox without affecting others
     assert.equal(betaCfg.model, 'openrouter/anthropic/claude-haiku-5.5');
     assert.equal(betaCfg.default_agent, undefined);
     assert.equal(betaCfg.providers, undefined);
-    assert.equal(betaCfg.instructions, undefined);
+    assert.ok(betaCfg.instructions && betaCfg.instructions.length === 1);
     assert.equal(openCodeCliConfig(f), null);
     const betaMcps = f.calls().slice(beforeBeta).filter(c => c[0] === 'mcp').map(c => c[2]);
     assert.deepEqual(betaMcps, ['xcode', 'exa']);

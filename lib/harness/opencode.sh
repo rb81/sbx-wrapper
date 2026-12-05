@@ -4,14 +4,16 @@ opencode_provider_config() {
     providers_json=$(printf '%s\n' "${opencode_providers[@]}" | jq -R . | jq -sc .)
     jq -nc --arg model "$SBXW_OPENCODE_MODEL" --argjson providers "$providers_json" \
         --arg default_agent "${SBXW_OPENCODE_DEFAULT_AGENT:-}" \
-        --arg instructions "${instructions_file:-}" '
+        --arg instructions "${instructions_file:-}" \
+        --arg sandbox_instructions "${sandbox_instructions_file:-}" '
         {
             model: $model,
             policies: ([{action: "provider.use", resource: "*", effect: "deny"}] +
                 ($providers | map({action: "provider.use", resource: ., effect: "allow"})))
         }
         | if $default_agent == "" then . else . + {default_agent: $default_agent} end
-        | if $instructions == "" then . else . + {instructions: [$instructions]} end'
+        | ([$instructions, $sandbox_instructions] | map(select(length > 0))) as $instruction_files
+        | if ($instruction_files | length) == 0 then . else . + {instructions: $instruction_files} end'
 }
 
 opencode_cli_config() {

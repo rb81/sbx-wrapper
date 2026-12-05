@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
@@ -10,10 +11,22 @@ const openRouterPolicies = [
     { action: 'provider.use', resource: '*', effect: 'deny' },
     { action: 'provider.use', resource: 'openrouter', effect: 'allow' },
 ];
-const openCodeConfig = {
+const openCodeConfigBase = {
     model: 'openrouter/anthropic/claude-haiku-5.5',
     policies: openRouterPolicies,
 };
+const sandboxInstructionsKey = crypto.createHash('sha256')
+    .update('sbxw-sandbox-context-v1').digest('hex').slice(0, 16);
+const openCodeConfig = f => ({
+    ...openCodeConfigBase,
+    instructions: [path.join(
+        f.env.XDG_CACHE_HOME,
+        'sbxw',
+        'instructions',
+        sandboxInstructionsKey,
+        'sbxw-sandbox.instructions.md',
+    )],
+});
 
 function fixture(t, options = {}) {
     assert.ok(process.env.TMPDIR, 'TMPDIR must be set');
@@ -57,7 +70,16 @@ if (args[0] === 'exec') {
         rest = rest.slice(['-u', '-w', '-e'].includes(rest[0]) ? 2 : 1);
     }
     const commandArgs = rest.slice(2).map(a => a.split('/etc/sbxw').join(process.env.ETC_DIR));
+    const readingRecord = commandArgs.includes('__SBXW_RECORD_BEGIN__');
+    if (readingRecord && process.env.RECORD_FIRST_BAD === '1' &&
+        !fs.existsSync(process.env.ETC_DIR + '.read-once')) {
+        fs.writeFileSync(process.env.ETC_DIR + '.read-once', '');
+        console.log('__SBXW_RECORD_BEGIN__\\n{partial\\n__SBXW_RECORD_END__');
+        process.exit(0);
+    }
+    if (readingRecord && process.env.RECORD_PREFIX) console.log(process.env.RECORD_PREFIX);
     const result = spawnSync(rest[1], commandArgs, { stdio: 'inherit', cwd });
+    if (readingRecord && process.env.RECORD_SUFFIX) console.log(process.env.RECORD_SUFFIX);
     process.exit(result.status ?? 1);
 }
 if (args[0] === 'run') {
@@ -118,14 +140,13 @@ if (args[0] === '--version') {
     if (options.config !== undefined) fs.writeFileSync(configFile, options.config);
     const inherited = { ...process.env };
     for (const key of Object.keys(inherited)) {
-        if (key.startsWith('SBXW_') || key === 'GITEA_HOST' || key === 'HERDR_ENV') delete inherited[key];
+        if (key.startsWith('SBXW_') || key === 'GITEA_HOST') delete inherited[key];
     }
     const env = {
         ...inherited,
         SBXW_CONFIG: configFile,
         XDG_CONFIG_HOME: path.join(dir, 'xdg'),
         XDG_CACHE_HOME: path.join(dir, 'cache'),
-        HERDR_ENV: '',
         PATH: `${bin}:${process.env.PATH}`,
         CALL_LOG: log,
         ENV_LOG: envLog,
@@ -144,6 +165,9 @@ if (args[0] === '--version') {
         UPDATE_STATUS: '',
         COPILOT_HELP: 'Options:\n      --sync-session[=<on|off>]',
         ETC_DIR: etcDir,
+        RECORD_FIRST_BAD: '',
+        RECORD_PREFIX: '',
+        RECORD_SUFFIX: '',
         SBX_XCODE_MCP: 'xcode',
         SBX_EXA_MCP: 'exa',
         ...options.env,

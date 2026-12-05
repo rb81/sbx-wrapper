@@ -46,9 +46,8 @@ create_sandbox() {
     reset_sandbox_config_vars
     [[ -z ${model_override:-} ]] || sbx_cfg_model=$model_override
     if [[ -n ${instructions_path:-} ]]; then
-        resolve_folder "$instructions_path"
-        sbx_cfg_instructions=$resolved_folder
-        sbx_cfg_instructions_mode=${instructions_mode:-file}
+        resolve_instructions "$instructions_path"
+        sbx_cfg_instructions=$resolved_instructions
     fi
     save_sandbox_config "$name"
 }

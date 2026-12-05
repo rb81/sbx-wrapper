@@ -86,23 +86,29 @@ test('--new with a name is refused for attach, and --new is refused for ls', t =
     assert.equal(f.calls().length, 0);
 });
 
-test('HERDR_ENV=1 starts the agent with HERDR_AGENT on that command only', t => {
-    const f = fixture(t, { env: { HERDR_ENV: '1' } });
+test('SBXW_HERDR=1 starts the agent with HERDR_AGENT on that command only', t => {
+    const f = fixture(t, { config: 'SBXW_HERDR=1\n' });
     assert.equal(f.run(['opencode', 'Project-A']).status, 0);
     const env = f.sbxEnv();
     assert.equal(env.find(e => e.args[0] === 'run').herdr, 'opencode');
     assert.ok(env.filter(e => e.args[0] !== 'run').every(e => e.herdr === null));
 });
 
-test('HERDR_ENV=1 also names Copilot, on its exec that starts the agent', t => {
-    const f = fixture(t, { inventory: w => [{ name: 'cp', agent: 'copilot', workspaces: [w] }], env: { HERDR_ENV: '1' } });
+test('SBXW_HERDR=1 also names Copilot, on its exec that starts the agent', t => {
+    const f = fixture(t, { inventory: w => [{ name: 'cp', agent: 'copilot', workspaces: [w] }], config: 'SBXW_HERDR=1\n' });
     assert.equal(f.run(['copilot', 'cp']).status, 0);
-    const start = f.sbxEnv().filter(e => e.args[0] === 'exec').at(-1);
+    const start = f.sbxEnv().filter(e => e.args[0] === 'exec' && e.args.includes('--yolo')).at(-1);
     assert.equal(start.herdr, 'copilot');
     assert.ok(start.args.includes('copilot'));
 });
 
-test('without HERDR_ENV no HERDR_AGENT is set', t => {
+test('HERDR_ENV in the environment does not set HERDR_AGENT', t => {
+    const f = fixture(t, { env: { HERDR_ENV: '1' } });
+    assert.equal(f.run(['opencode', 'Project-A']).status, 0);
+    assert.ok(f.sbxEnv().every(e => e.herdr === null));
+});
+
+test('without SBXW_HERDR no HERDR_AGENT is set', t => {
     const f = fixture(t);
     assert.equal(f.run(['opencode', 'Project-A']).status, 0);
     assert.ok(f.sbxEnv().every(e => e.herdr === null));
@@ -132,7 +138,7 @@ test('--model on the command line overrides the profile model', t => {
     fs.mkdirSync(path.dirname(profileFile(f, 'pro')), { recursive: true });
     fs.writeFileSync(profileFile(f, 'pro'), 'agent=opencode\nmodel=openrouter/from/profile\n');
     assert.equal(f.run(['--profile', 'pro', 'Project-A', '--model', 'openrouter/from/cli']).status, 0);
-    const config = JSON.parse(f.calls().at(-1).find(a => a.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length));
+    const config = JSON.parse(f.calls().filter(c => c[0] === 'run').at(-1).find(a => a.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length));
     assert.equal(config.model, 'openrouter/from/cli');
 });
 
@@ -141,7 +147,7 @@ test('a profile model applies when no --model is given', t => {
     fs.mkdirSync(path.dirname(profileFile(f, 'pro')), { recursive: true });
     fs.writeFileSync(profileFile(f, 'pro'), 'agent=opencode\nmodel=openrouter/from/profile\n');
     assert.equal(f.run(['--profile', 'pro', 'Project-A']).status, 0);
-    const config = JSON.parse(f.calls().at(-1).find(a => a.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length));
+    const config = JSON.parse(f.calls().filter(c => c[0] === 'run').at(-1).find(a => a.startsWith('OPENCODE_CONFIG_CONTENT=')).slice('OPENCODE_CONFIG_CONTENT='.length));
     assert.equal(config.model, 'openrouter/from/profile');
 });
 
@@ -192,11 +198,11 @@ for (const [title, args, file, message] of [
     });
 }
 
-test('help describes --new, --model, --profile, --save-profile, and HERDR_ENV', t => {
+test('help describes --new, --model, --profile, --save-profile, and SBXW_HERDR', t => {
     const f = fixture(t);
     const result = f.run(['--help']);
     assert.equal(result.status, 0, result.stderr);
-    for (const word of ['--new', '--model', '--profile', '--save-profile', 'HERDR_ENV', 'sbxw/profiles']) {
+    for (const word of ['--new', '--model', '--profile', '--save-profile', 'SBXW_HERDR', 'sbxw/profiles']) {
         assert.ok(result.stdout.includes(word), `help should mention ${word}`);
     }
 });

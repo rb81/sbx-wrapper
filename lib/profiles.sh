@@ -12,17 +12,17 @@ profile_file() {
 }
 
 # Reads profile $1 into profile_agent, profile_no_folder, profile_gitea,
-# profile_model, profile_instructions, and profile_instructions_mode. The two
+# profile_model and profile_instructions. The two
 # flags are set to 1 when true and left empty when false.
 load_profile() {
-    local name=$1 file i key value
+    local name=$1 file i key value legacy_mode=''
     valid_profile_name "$name" ||
         die "Invalid profile name: $name. Use lowercase letters, numbers, dots, dashes, or underscores."
     file=$(profile_file "$name")
     [[ -f $file ]] || die "No profile named $name. Profiles are in $profile_dir."
     read_kv_file "$file" '[a-z][a-z-]*'
     profile_agent='' profile_no_folder='' profile_gitea='' profile_model=''
-    profile_instructions='' profile_instructions_mode=''
+    profile_instructions=''
     for ((i = 0; i < ${#kv_keys[@]}; i++)); do
         key=${kv_keys[i]}
         value=${kv_values[i]}
@@ -50,30 +50,32 @@ load_profile() {
                 ;;
             instructions)
                 [[ -n $value && $value != *:* ]] ||
-                    die "instructions in $file must be a folder path without ':'."
+                    die "instructions in $file must be a file path without ':'."
                 profile_instructions=$value
                 ;;
             instructions-mode)
                 case $value in
-                    file|tree) profile_instructions_mode=$value ;;
+                    file|tree) legacy_mode=$value ;;
                     *) die "instructions-mode in $file must be file or tree." ;;
                 esac
                 ;;
         esac
     done
+    stored_instructions_path "$profile_instructions" "$legacy_mode" "$file"
+    profile_instructions=$stored_instructions
     [[ -n $profile_agent ]] || die "Profile $name has no agent. Add agent=opencode or agent=copilot."
 }
 
 # Writes the current launch options as profile $1. Uses agent, no_folder,
-# use_gitea, model_override, instructions_path, and instructions_mode. An
-# instructions folder is saved as an absolute path.
+# use_gitea, model_override, and instructions_path. The instructions file is
+# saved as an absolute path.
 save_profile() {
     local name=$1 file tmp
     valid_profile_name "$name" ||
         die "Invalid profile name: $name. Use lowercase letters, numbers, dots, dashes, or underscores."
     if [[ -n $instructions_path ]]; then
-        resolve_folder "$instructions_path"
-        instructions_path=$resolved_folder
+        resolve_instructions "$instructions_path"
+        instructions_path=$resolved_instructions
     fi
     mkdir -p -- "$profile_dir"
     file=$(profile_file "$name")
@@ -84,7 +86,6 @@ save_profile() {
         if [[ -n $use_gitea ]]; then printf 'gitea=true\n'; else printf 'gitea=false\n'; fi
         [[ -z $model_override ]] || printf 'model=%s\n' "$model_override"
         [[ -z $instructions_path ]] || printf 'instructions=%s\n' "$instructions_path"
-        [[ -z $instructions_path ]] || printf 'instructions-mode=%s\n' "$instructions_mode"
     } > "$tmp"
     mv -- "$tmp" "$file"
     printf 'Saved profile %s to %s.\n' "$name" "$file" >&2

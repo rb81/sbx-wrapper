@@ -269,11 +269,11 @@ edit_sandbox_menu() {
                 instructions)
                     label="Instructions"
                     if [[ -n $sbx_cfg_instructions ]]; then
-                        val="${sbx_cfg_instructions_mode:-file} · $(short_path "$sbx_cfg_instructions")"
+                        val=$(short_path "$sbx_cfg_instructions")
                     else
                         val="off"
                     fi
-                    hint="Source folder for read-only AGENTS.md (regenerated on every launch)." ;;
+                    hint="A .md or .txt file attached as native instructions, read-only." ;;
                 folders)
                     label="Attached folders"
                     val="Manage mounts →"
@@ -362,11 +362,8 @@ edit_sandbox_menu() {
                             emsg="Saved MCP servers."
                         fi ;;
                     instructions)
-                        local fallback=$sfolder
-                        [[ $fallback != "(no folder)" && -d $fallback ]] || fallback=$workspace
-                        if configure_instructions_tui "$sbx_cfg_instructions" "$sbx_cfg_instructions_mode" "$fallback"; then
+                        if configure_instructions_tui "$sbx_cfg_instructions"; then
                             sbx_cfg_instructions=$picked_instructions_path
-                            sbx_cfg_instructions_mode=$picked_instructions_mode
                             save_sandbox_config "$sname"
                             emsg="Saved instructions setting."
                         fi ;;
@@ -392,7 +389,7 @@ sandbox_actions_menu() {
     local ssum=${summaries[idx]}
     local items=(
         "run|Run|Start and attach to $sname ($sagent)"
-        "edit|Edit settings|Modify locked settings, AGENTS.md, or MCP servers"
+        "edit|Edit settings|Modify locked settings, instructions, or MCP servers"
         "folders|Manage folders|View, attach, or detach extra folders (starts sandbox if stopped)"
         "delete|Delete|Permanently remove $sname (host folder is kept)"
         "back|Back|Return to the sandbox list"

@@ -76,11 +76,11 @@ wizard_row_meta() {
         instructions)
             wiz_label="Instructions"
             if [[ -n $wiz_instructions ]]; then
-                wiz_val="${wiz_instructions_mode:-file} · $(short_path "$wiz_instructions")"
+                wiz_val=$(short_path "$wiz_instructions")
             else
                 wiz_val="off"
             fi
-            wiz_hint="Source folder for read-only AGENTS.md (source folder itself is never mounted)." ;;
+            wiz_hint="A .md or .txt file attached as native instructions, read-only." ;;
         mcps)
             wiz_label="MCP servers"
             wiz_val="${wiz_mcps:-(default: $SBXW_MCP_SERVERS)}"
@@ -183,7 +183,6 @@ wizard_do_create() {
     sbx_cfg_model=$wiz_model
     sbx_cfg_mcp_servers=$wiz_mcps
     sbx_cfg_instructions=$wiz_instructions
-    sbx_cfg_instructions_mode=$wiz_instructions_mode
     if [[ $wiz_agent == opencode ]]; then
         sbx_cfg_default_agent=$wiz_default_agent
         sbx_cfg_theme=$wiz_theme
@@ -207,7 +206,7 @@ new_sandbox_wizard() {
     local wiz_agent=opencode wiz_name='' wiz_workspace=$workspace wiz_no_folder=''
     local wiz_gitea=''
     local wiz_model='' wiz_default_agent='' wiz_theme='' wiz_theme_mode=''
-    local wiz_copilot_tier='' wiz_instructions='' wiz_instructions_mode=''
+    local wiz_copilot_tier='' wiz_instructions=''
     local wiz_mcps='' wiz_sel=0 wiz_msg='' key k base
 
     base=$(normalize_name "$(basename -- "$workspace")")
@@ -309,11 +308,8 @@ new_sandbox_wizard() {
                             wiz_copilot_tier=$picked_value
                         fi ;;
                     instructions)
-                        local fallback=$wiz_workspace
-                        [[ -z $wiz_no_folder ]] || fallback=$workspace
-                        if configure_instructions_tui "$wiz_instructions" "$wiz_instructions_mode" "$fallback"; then
+                        if configure_instructions_tui "$wiz_instructions"; then
                             wiz_instructions=$picked_instructions_path
-                            wiz_instructions_mode=$picked_instructions_mode
                         fi ;;
                     mcps)
                         if pick_mcp_servers "sbxw  ·  Sandbox MCP servers" "$wiz_mcps" 1; then

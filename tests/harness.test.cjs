@@ -38,7 +38,9 @@ test('a third harness is added with one file and one registry line', t => {
     });
     assert.equal(result.status, 3, result.stderr);
     assert.equal(fs.readFileSync(stubLog, 'utf8'), 'prepare stubby\nrun stubby --fast\n');
-    assert.deepEqual(f.calls().map(c => c[0]), ['ls', 'mcp', 'mcp', 'exec']);
+    assert.deepEqual(f.calls().slice(0, 4).map(c => c[0]), ['ls', 'mcp', 'mcp', 'exec']);
+    assert.ok(f.calls().some(c => c[0] === 'mount'));
+    assert.ok(f.calls().some(c => c[0] === 'umount'));
 });
 
 test('the stub harness is refused when it is not in the registry', t => {

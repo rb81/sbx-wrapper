@@ -11,8 +11,8 @@ launch_sandbox() {
     load_sandbox_config "$name"
     apply_sandbox_config "$agent"
 
-    if [[ -n ${instructions_path:-} && -z ${instructions_dir:-} ]]; then
-        prepare_instructions "$instructions_path" "${instructions_mode:-file}"
+    if [[ -z ${instructions_dir:-} ]]; then
+        prepare_instructions "${instructions_path:-}"
     fi
 
     for server in ${mcp_servers[@]+"${mcp_servers[@]}"}; do

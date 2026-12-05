@@ -4,18 +4,26 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { fixture, root, script, openCodeConfig, openRouterPolicies } = require('./support.cjs');
+const copilotStart = f => f.calls()
+    .filter(c => c[0] === 'exec' && c.includes('copilot') && c.includes('--yolo')).at(-1);
+const copilotArgs = f => copilotStart(f)
+    .filter(arg => arg !== '-e' && !arg.startsWith('COPILOT_CUSTOM_INSTRUCTIONS_DIRS='));
+
 test('opening an existing sandbox reuses it, runs MCP loads and update, passes agent arguments', t => {
     const f = fixture(t);
     const result = f.run(['opencode', 'Project-A', '--', '--continue', 'argument with spaces']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(f.calls().map(c => c[0]), ['ls', 'mcp', 'mcp', 'exec', 'exec', 'run']);
+    const calls = f.calls();
+    assert.deepEqual(calls.slice(0, 3).map(c => c[0]), ['ls', 'mcp', 'mcp']);
+    assert.ok(calls.some(c => c[0] === 'mount'));
+    assert.ok(calls.some(c => c[0] === 'umount'));
     assert.deepEqual(f.calls()[1], ['mcp', 'load', 'xcode', '--sandbox', 'Project-A']);
     assert.deepEqual(f.calls()[2], ['mcp', 'load', 'exa', '--sandbox', 'Project-A']);
     assert.deepEqual(f.upgrades(), [['upgrade'], ['upgrade', '--major']]);
-    assert.deepEqual(f.calls().at(-1),
+    assert.deepEqual(calls.filter(c => c[0] === 'run').at(-1),
         ['run', '--name', 'Project-A',
             '-e', 'OPENCODE_DISABLE_FREE_MODELS=1',
-            '-e', `OPENCODE_CONFIG_CONTENT=${JSON.stringify(openCodeConfig)}`,
+            '-e', `OPENCODE_CONFIG_CONTENT=${JSON.stringify(openCodeConfig(f))}`,
             '--', '--continue', 'argument with spaces']);
 });
 
@@ -24,7 +32,7 @@ test('every OpenCode launch passes free-model disabling and an OpenRouter-only p
     for (const args of [['Project-A'], ['Project-A', '--', '--continue']]) {
         const result = f.run(['opencode', ...args]);
         assert.equal(result.status, 0, result.stderr);
-        const run = f.calls().at(-1);
+        const run = f.calls().filter(c => c[0] === 'run').at(-1);
         const separator = run.indexOf('--');
         const flags = run.slice(3, separator);
         assert.equal(flags.length, 4);
@@ -34,7 +42,7 @@ test('every OpenCode launch passes free-model disabling and an OpenRouter-only p
         const prefix = 'OPENCODE_CONFIG_CONTENT=';
         assert.ok(flags[3].startsWith(prefix));
         const config = JSON.parse(flags[3].slice(prefix.length));
-        assert.deepEqual(config, openCodeConfig);
+        assert.deepEqual(config, openCodeConfig(f));
         for (const provider of ['openrouter', 'opencode', 'anthropic', 'openai', 'github-copilot']) {
             const decision = config.policies.filter(p =>
                 p.action === 'provider.use' && (p.resource === '*' || p.resource === provider)
@@ -56,7 +64,7 @@ test('an existing sandbox opens from any folder, ignoring the current folder', t
         inventory: () => [{ name: 'project-a', agent: 'opencode', workspaces: ['/elsewhere'] }],
     });
     assert.equal(f.run(['opencode', 'Project A']).status, 0);
-    assert.equal(f.calls().at(-1)[2], 'project-a');
+    assert.equal(f.calls().filter(c => c[0] === 'run').at(-1)[2], 'project-a');
     assert.ok(!f.calls().some(c => c[0] === 'create'));
 });
 
@@ -65,7 +73,7 @@ test('a new name is normalized and attached to the current folder', t => {
     const result = f.run(['copilot', 'Project A']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(f.calls()[1], ['create', '--name', 'project-a', 'copilot', f.workspace]);
-    assert.deepEqual(f.calls().at(-1),
+    assert.deepEqual(copilotArgs(f),
         ['exec', '-it', '-w', f.workspace, 'project-a', 'copilot', '--yolo', '--sync-session=off']);
     assert.deepEqual(f.agentRuns(), [{ args: ['--yolo', '--sync-session=off'], cwd: f.workspace }]);
 });
@@ -105,7 +113,7 @@ test('copilot launch with --no-folder does not set a working directory', t => {
     const f = fixture(t, { inventory: () => [] });
     const result = f.run(['copilot', 'Loose', '--no-folder']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(f.calls().at(-1),
+    assert.deepEqual(copilotArgs(f),
         ['exec', '-it', 'loose', 'copilot', '--yolo', '--sync-session=off']);
 });
 
@@ -120,7 +128,7 @@ test('--no-folder is accepted after the agent arguments separator only as an arg
     const f = fixture(t, { inventory: () => [{ name: 'scratch', agent: 'copilot' }] });
     const result = f.run(['copilot', 'scratch', '--', '--no-folder']);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(f.calls().at(-1).at(-1), '--no-folder');
+    assert.equal(copilotArgs(f).at(-1), '--no-folder');
 });
 
 test('without a name, the prompt suggests the folder name and accepts Enter', t => {
@@ -396,7 +404,7 @@ test('settings file customizes OpenCode model, providers, and MCP servers', t =>
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(f.calls()[1], ['mcp', 'load', 'xcode', '--sandbox', 'Project-A']);
     assert.deepEqual(f.calls()[2], ['mcp', 'load', 'docs', '--sandbox', 'Project-A']);
-    const config = JSON.parse(openCodeConfigArg(f.calls().at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
+    const config = JSON.parse(openCodeConfigArg(f.calls().filter(c => c[0] === 'run').at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
     assert.equal(config.model, 'openrouter/openai/gpt-5');
     assert.deepEqual(config.policies, [
         { action: 'provider.use', resource: '*', effect: 'deny' },
@@ -411,7 +419,7 @@ test('environment variables override the settings file', t => {
         env: { SBXW_OPENCODE_MODEL: 'openrouter/from-env' },
     });
     assert.equal(f.run(['opencode', 'Project-A']).status, 0);
-    const config = JSON.parse(openCodeConfigArg(f.calls().at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
+    const config = JSON.parse(openCodeConfigArg(f.calls().filter(c => c[0] === 'run').at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
     assert.equal(config.model, 'openrouter/from-env');
 });
 
@@ -441,6 +449,7 @@ for (const [title, config, message] of [
     ['invalid MCP server name', 'SBXW_MCP_SERVERS=xcode;rm\n', /Invalid MCP server name/],
     ['invalid model characters', 'SBXW_OPENCODE_MODEL=a b\n', /not allowed/],
     ['invalid Copilot tier', 'SBXW_COPILOT_TIER=fast\n', /efficiency, balance, or intelligence/],
+    ['invalid herdr value', 'SBXW_HERDR=yes\n', /SBXW_HERDR must be 0 or 1/],
 ]) {
     test(`fails safely before any sbx call: ${title}`, t => {
         const f = fixture(t, { config });
@@ -454,8 +463,8 @@ for (const [title, config, message] of [
 test('an empty provider setting falls back to OpenRouter only', t => {
     const f = fixture(t, { config: 'SBXW_OPENCODE_PROVIDERS=   \n' });
     assert.equal(f.run(['opencode', 'Project-A']).status, 0);
-    const config = JSON.parse(openCodeConfigArg(f.calls().at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
-    assert.deepEqual(config, openCodeConfig);
+    const config = JSON.parse(openCodeConfigArg(f.calls().filter(c => c[0] === 'run').at(-1)).slice('OPENCODE_CONFIG_CONTENT='.length));
+    assert.deepEqual(config, openCodeConfig(f));
 });
 
 function folder(f, name) {
@@ -591,7 +600,7 @@ test('launch attaches --attach folders before the agent starts, and records them
     assert.equal(result.status, 0, result.stderr);
     const order = f.calls().map(c => c[0]);
     assert.ok(order.indexOf('mount') < order.indexOf('run'));
-    assert.deepEqual(mounts(f), [['mount', 'Project-A', extra]]);
+    assert.deepEqual(mounts(f).filter(c => c[2] === extra), [['mount', 'Project-A', extra]]);
     assert.deepEqual(f.record().attachments, [{ path: extra, mode: 'rw', lifetime: 'always' }]);
 });
 
@@ -600,10 +609,11 @@ test('launch --attach --ro --once detaches the folder when the agent exits', t =
     const extra = folder(f, 'extra');
     const result = f.run(['opencode', 'Project-A', '--attach', extra, '--ro', '--once']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(mounts(f), [['mount', 'Project-A', `${extra}:${extra}:ro`]]);
+    assert.deepEqual(mounts(f).filter(c => c[2].startsWith(`${extra}:`)),
+        [['mount', 'Project-A', `${extra}:${extra}:ro`]]);
     const order = f.calls().map(c => c[0]);
     assert.ok(order.indexOf('run') < order.lastIndexOf('umount'));
-    assert.deepEqual(umounts(f), [['umount', 'Project-A', extra]]);
+    assert.deepEqual(umounts(f).filter(c => c[2] === extra), [['umount', 'Project-A', extra]]);
     assert.deepEqual(f.record().attachments, []);
 });
 
@@ -612,7 +622,7 @@ test('a once folder is detached even when the agent exits with an error', t => {
     const extra = folder(f, 'extra');
     const result = f.run(['opencode', 'Project-A', '--attach', extra, '--once']);
     assert.equal(result.status, 5, result.stderr);
-    assert.equal(umounts(f).length, 1);
+    assert.equal(umounts(f).filter(c => c[2] === extra).length, 1);
     assert.deepEqual(f.record().attachments, []);
 });
 
@@ -622,7 +632,7 @@ test('a once folder left over from an earlier session is detached at the next la
     f.seedRecord({ version: 1, attachments: [{ path: stale, mode: 'rw', lifetime: 'once' }] });
     const result = f.run(['opencode', 'Project-A']);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(umounts(f), [['umount', 'Project-A', stale]]);
+    assert.deepEqual(umounts(f).filter(c => c[2] === stale), [['umount', 'Project-A', stale]]);
     assert.deepEqual(f.record().attachments, []);
     const order = f.calls().map(c => c[0]);
     assert.ok(order.indexOf('umount') < order.indexOf('run'));
@@ -633,7 +643,7 @@ test('always folders are kept across launches', t => {
     const kept = folder(f, 'kept');
     f.seedRecord({ version: 1, attachments: [{ path: kept, mode: 'rw', lifetime: 'always' }] });
     assert.equal(f.run(['opencode', 'Project-A']).status, 0);
-    assert.equal(umounts(f).length, 0);
+    assert.equal(umounts(f).some(c => c[2] === kept), false);
     assert.deepEqual(f.record().attachments, [{ path: kept, mode: 'rw', lifetime: 'always' }]);
 });
 
@@ -661,7 +671,8 @@ test('a folder already attached at launch is not mounted again', t => {
     f.seedRecord({ version: 1, attachments: [{ path: extra, mode: 'rw', lifetime: 'always' }] });
     const result = f.run(['opencode', 'Project-A', '--attach', extra]);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(mounts(f).length, 0);
+    assert.equal(mounts(f).filter(c => c[2].includes(extra)).length, 0);
+    assert.equal(mounts(f).length, 1);
 });
 
 test('the folder record is written as root', t => {
@@ -676,7 +687,50 @@ test('an invalid record in the sandbox stops the launch', t => {
     const result = f.run(['opencode', 'Project-A']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /not valid/);
+    assert.match(result.stderr, /retrying without changing it/);
+    assert.match(result.stderr, /left unchanged/);
+    assert.ok(!result.stderr.includes('Remove /etc/sbxw/attachments.json'));
+    assert.deepEqual(f.record(), { version: 1, attachments: 'nope' });
     assert.ok(!f.calls().some(c => c[0] === 'run'));
+});
+
+test('startup output surrounding a folder record is not mistaken for corrupt settings', t => {
+    const f = fixture(t, { env: {
+        RECORD_PREFIX: 'Sandbox updated. Starting sandbox...',
+        RECORD_SUFFIX: 'Sandbox ready.',
+    } });
+    const extra = folder(f, 'extra');
+    const record = { version: 1, attachments: [{ path: extra, mode: 'ro', lifetime: 'always' }] };
+    f.seedRecord(record);
+    const result = f.run(['opencode', 'Project-A']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /ignored sandbox startup output/);
+    assert.deepEqual(f.record(), record);
+    assert.ok(!f.calls().some(c => c[0] === 'policy'));
+    assert.equal(umounts(f).some(c => c[2] === extra), false);
+});
+
+test('a transient malformed record read retries and preserves the actual record', t => {
+    const f = fixture(t, { env: { RECORD_FIRST_BAD: '1' } });
+    const extra = folder(f, 'extra');
+    const record = { version: 1, attachments: [{ path: extra, mode: 'rw', lifetime: 'always' }] };
+    f.seedRecord(record);
+    const result = f.run(['opencode', 'Project-A']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /retrying without changing it/);
+    assert.deepEqual(f.record(), record);
+    assert.equal(f.calls().filter(c => c.includes('__SBXW_RECORD_BEGIN__')).length, 3);
+    assert.ok(!f.calls().some(c => c[0] === 'policy'));
+});
+
+test('malformed attachment entries fail closed without losing mount metadata', t => {
+    const f = fixture(t);
+    const record = { version: 1, attachments: [{ path: '/example', mode: 'invalid', lifetime: 'once' }] };
+    f.seedRecord(record);
+    const result = f.run(['opencode', 'Project-A']);
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(f.record(), record);
+    assert.ok(!f.calls().some(c => ['run', 'umount', 'mount'].includes(c[0])));
 });
 
 for (const [title, args, message] of [
@@ -792,7 +846,7 @@ test('an existing sandbox created with Gitea opens with --gitea', t => {
     const result = f.run(['opencode', 'Project-A', '--gitea']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(inspects(f)[0], ['inspect', 'Project-A', '--json']);
-    assert.equal(f.calls().at(-1)[0], 'run');
+    assert.equal(f.calls().filter(c => c[0] === 'run').at(-1)[0], 'run');
 });
 
 test('an existing sandbox opens without an inspect call when --gitea is not given', t => {

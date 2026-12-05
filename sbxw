@@ -57,9 +57,9 @@ new_sandbox=
 model_override=
 save_profile_name=
 instructions_path=
-instructions_mode=
 instructions_dir=
 instructions_file=
+sandbox_instructions_file=
 record=
 primary=
 launch_name=
@@ -87,16 +87,10 @@ elif [[ $subcommand != hub ]]; then
                 model_override=$2; shift 2 ;;
             --instructions)
                 [[ $subcommand == launch ]] || die "--instructions applies only to opencode and copilot."
-                [[ $# -ge 2 && -n $2 ]] || die "--instructions needs a folder path."
+                [[ $# -ge 2 && -n $2 ]] || die "--instructions needs a .md or .txt file path."
                 instructions_path=$2; shift 2 ;;
             --instructions-mode)
-                [[ $subcommand == launch ]] || die "--instructions-mode applies only to opencode and copilot."
-                [[ $# -ge 2 ]] || die "--instructions-mode needs file or tree."
-                case $2 in
-                    file|tree) ;;
-                    *) die "--instructions-mode must be file or tree." ;;
-                esac
-                instructions_mode=$2; shift 2 ;;
+                die "--instructions-mode has been removed. Use --instructions FILE.md or FILE.txt." ;;
             --save-profile)
                 [[ $subcommand == launch ]] || die "--save-profile applies only to opencode and copilot."
                 [[ $# -ge 2 && -n $2 ]] || die "--save-profile needs a profile name."
@@ -153,13 +147,8 @@ elif [[ $subcommand != hub ]]; then
         [[ -n $model_override ]] || model_override=$profile_model
         if [[ -z $instructions_path ]]; then
             instructions_path=$profile_instructions
-            [[ -n $instructions_mode ]] || instructions_mode=$profile_instructions_mode
         fi
     fi
-    if [[ -n $instructions_mode && -z $instructions_path ]]; then
-        die "--instructions-mode needs --instructions PATH."
-    fi
-    [[ -z $instructions_path ]] || instructions_mode=${instructions_mode:-file}
     if [[ -n $save_profile_name ]]; then
         save_profile "$save_profile_name"
         exit 0
@@ -212,7 +201,7 @@ load_inventory
 workspace=$(pwd -P)
 
 if [[ $subcommand == launch && -n $instructions_path ]]; then
-    prepare_instructions "$instructions_path" "$instructions_mode"
+    prepare_instructions "$instructions_path"
 fi
 
 if [[ $subcommand == hub || $subcommand == ls ]]; then

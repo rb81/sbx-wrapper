@@ -51,7 +51,7 @@ everything — no need to switch back and forth between `sbx` and `sbxw`:
   **d** directly).
 - **+ New sandbox** (or **n**): guided creation wizard. Choose OpenCode or
   Copilot, name, primary folder (or mountless), Gitea kit, model, OpenCode
-  default agent & theme, Copilot Auto tier, read-only `AGENTS.md` instructions
+  default agent & theme, Copilot Auto tier, read-only `.md` or `.txt` instructions
   source, and MCP servers. Every chosen setting is locked onto that sandbox on
   creation.
 - **Settings & Setup** (or **s**):
@@ -85,7 +85,7 @@ everything — no need to switch back and forth between `sbx` and `sbxw`:
 secrets). Agent, primary folder, and Gitea kit are locked by Docker Sandboxes
 at creation and require recreating the sandbox to change. Everything else —
 model, OpenCode default agent and theme, Copilot Auto tier, MCP servers,
-read-only `AGENTS.md` instructions, and attached folders — can be changed
+read-only instructions files, and attached folders — can be changed
 anytime in **Edit settings**. Deleting a sandbox also removes its saved
 settings file.
 
@@ -109,7 +109,7 @@ sbxw opencode scratch --no-folder  # create "scratch" with no folder attached
 sbxw opencode work --gitea       # create "work" with Gitea access (see below)
 sbxw copilot assistant -- --resume # pass arguments to the agent after --
 sbxw opencode assistant --attach ~/docs  # also attach ~/docs for this launch
-sbxw opencode docs --instructions ~/rules  # read-only AGENTS.md from ~/rules
+sbxw opencode docs --instructions ~/rules.md  # read-only native instructions
 sbxw opencode assistant --model openrouter/openai/gpt-5  # model for this launch
 sbxw --profile work project-a    # launch with a saved profile
 sbxw attach assistant ~/shared --ro      # attach a folder to an existing sandbox
@@ -175,7 +175,7 @@ sbxw --profile work --no-folder scratch  # command-line flags add to the profile
 - Profiles are `~/.config/sbxw/profiles/NAME.env` (or under
   `$XDG_CONFIG_HOME/sbxw/profiles`), one `KEY=value` per line. Keys are `agent`
   (`opencode` or `copilot`), `no-folder`, `gitea` (`true` or `false`), `model`,
-  `instructions`, and `instructions-mode`. Unknown keys are rejected.
+  `instructions` (a `.md` or `.txt` file path). Unknown keys are rejected.
 - Profiles are read, never run, and hold no secrets, scripts, or network rules.
 - `--save-profile` writes the options from the command and exits. It creates or
   changes no sandbox, and a profile does not store a sandbox name.
@@ -184,9 +184,10 @@ sbxw --profile work --no-folder scratch  # command-line flags add to the profile
 
 ### herdr
 
-Inside herdr (when `HERDR_ENV=1` is set), the sbx command that starts
-the agent runs with `HERDR_AGENT` set to the agent's name. The variable is set
-on that command only. Other commands are unchanged.
+With `SBXW_HERDR=1` in the settings file (or set in Settings & Setup), the sbx
+command that starts the agent runs with `HERDR_AGENT` set to the agent's name.
+The variable is set on that command only. Other commands are unchanged, and
+launches outside herdr load as normal.
 
 ### `--gitea`
 
@@ -258,25 +259,49 @@ with `sbx mount`, so the agent sees them at the same path as on your Mac.
 
 ### Read-only instructions
 
-Gives the agent a folder's instructions without letting it change them:
+Attach any Markdown or text file as native agent instructions, read-only:
 
 ```bash
-sbxw opencode docs --instructions ~/Notes/rules                # the AGENTS.md in that folder
-sbxw copilot docs --instructions ~/Notes/rules --instructions-mode tree
+sbxw opencode docs --instructions ~/Notes/rules.md
+sbxw copilot docs --instructions ~/Notes/coding-style.txt
 ```
 
-- `file` (the default) uses `PATH/AGENTS.md`. `tree` combines every
-  `AGENTS.md` below `PATH` in path order, each under a comment that names its
-  file.
-- Each launch writes that content to a generated `AGENTS.md` in
-  `~/.cache/sbxw/instructions/<hash>/` (or under `$XDG_CACHE_HOME`), then
-  mounts that folder read-only. The source folder is never mounted, so the
-  agent cannot change it. The mount is removed when the agent exits.
-- OpenCode reads the generated file through its `instructions` list. Copilot
-  gets the folder in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`, and reads it at the
-  start of a session, so an edit applies to the next session.
-- Profiles can store `instructions=` and `instructions-mode=`. A saved path is
-  made absolute.
+- Select one `.md` or `.txt` file; it does not need to be named `AGENTS.md`.
+  Folder and tree modes, including `--instructions-mode`, have been removed.
+- The Instructions field is prefilled and editable with arrow keys, Home/End,
+  Backspace and Delete. Clear it to remove the optional attached file; SBXW's
+  sandbox context remains enabled. Esc cancels.
+- Each launch copies the optional attached file to a generated `AGENTS.md` and
+  writes SBXW's environment note as a separate
+  `sbxw-sandbox.instructions.md` in `~/.cache/sbxw/instructions/<hash>/` (or
+  under `$XDG_CACHE_HOME`). It mounts that folder read-only without changing
+  the project's own `AGENTS.md` or the attached source. The mount is removed
+  when the agent exits.
+- OpenCode receives both files as separate entries in its `instructions` list.
+  Copilot gets the folder in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`; its own
+  project-level instructions are left in place. Copilot reads instructions at
+  session start, so changes apply to the next session.
+- Profiles and per-sandbox settings store `instructions=` as an absolute file
+  path. Legacy single-folder settings still use that folder's `AGENTS.md`,
+  with a migration warning. Re-save them to store the file path. Legacy tree
+  settings require selecting one file; files are never silently combined.
+
+### Startup errors and repeated network prompts
+
+The attachment record is `/etc/sbxw/attachments.json` inside each sandbox.
+Startup messages from `sbx exec` are separated from the JSON payload. An
+invalid payload is retried once without changing the file. If it is still
+invalid, launch stops and reports an inspection command; the record is never
+automatically deleted or reset, since that could lose track of mounted folders.
+
+The Open/Balanced/Locked Down prompt comes from Docker Sandboxes, not from
+OpenCode or Copilot. It appears when `sbx` has no global network preset.
+`sbxw` does not reset or select policies. If the prompt returns after an update,
+inspect `sbx policy ls` and `sbx --version`. Only if no preset is set, initialise
+your chosen preset with `sbx policy init balanced`, `sbx policy init allow-all`
+(Open), or `sbx policy init deny-all` (Locked Down). Do not use
+`sbx policy reset` as a repair: it deletes custom rules and stops sandboxes.
+See Docker's [network preset guidance](https://docs.docker.com/ai/governance/local/network-rules/#set-or-reset-the-preset).
 
 ## Settings
 
@@ -306,6 +331,7 @@ GITEA_HOST=git.example.com
 | `SBXW_MCP_SERVERS` | `xcode exa` | MCP servers loaded on every launch, space separated (or `none`). Each must be registered with `sbx mcp add`. |
 | `SBXW_COPILOT_MODEL` | `auto` | Default Copilot model. |
 | `SBXW_COPILOT_TIER` | `balance` | Copilot Auto tier: `efficiency`, `balance`, or `intelligence`. |
+| `SBXW_HERDR` | `0` | Set to `1` to run each agent launch with `HERDR_AGENT` set, so herdr can detect it. See [herdr](#herdr). |
 | `GITEA_HOST` | none | Gitea host for `--gitea`, such as `git.example.com`. Unlike the others, it has no default and is not `SBXW_`-prefixed. The environment variable is read first, then this file. If neither has it, `sbxw` asks once and saves it here. |
 
 `SBX_XCODE_MCP` and `SBX_EXA_MCP` still set the default server names when
@@ -368,7 +394,7 @@ SBXW_MCP_SERVERS="my-xcode my-exa" sbxw opencode assistant
 ## Tests
 
 ```bash
-TMPDIR=/tmp node --test tests/
+TMPDIR=/tmp node --test tests/*.test.cjs
 ```
 
 `TMPDIR` must be set, because the tests create their fixtures under it. Tests use a mocked `sbx`, run the in-sandbox update steps against fake OpenCode

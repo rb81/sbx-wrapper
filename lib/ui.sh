@@ -169,7 +169,7 @@ tui_footer() {
 }
 
 # Reads one key into key: UP, DOWN, LEFT, RIGHT, PGUP, PGDN, HOME, END, ENTER,
-# ESC, BACKSPACE, EOF, IGNORE, or the character itself.
+# ESC, BACKSPACE, DELETE, EOF, IGNORE, or the character itself.
 read_key() {
     local k rest='' esc_t=1
     ((BASH_VERSINFO[0] >= 4)) && esc_t=0.05
@@ -184,12 +184,13 @@ read_key() {
                 '[D'|'OD') key=LEFT ;;
                 '[H'|'OH') key=HOME ;;
                 '[F'|'OF') key=END ;;
-                '[5'|'[6'|'[1'|'[4')
+                '[5'|'[6'|'[1'|'[4'|'[3')
                     IFS= read -rsn1 -t "$esc_t" _ || true
                     case $rest in
                         '[5') key=PGUP ;;
                         '[6') key=PGDN ;;
                         '[1') key=HOME ;;
+                        '[3') key=DELETE ;;
                         *) key=END ;;
                     esac
                     ;;
@@ -203,6 +204,44 @@ read_key() {
     esac
 }
 
+# A small cursor editor also works on macOS Bash 3, which lacks read -i.
+tui_edit_line() {
+    local label=$1 value=$2 pos=${#2} start width shown tail
+    tui_size
+    width=$((tui_cols - ${#label} - 5))
+    ((width >= 10)) || width=10
+    while :; do
+        start=$((pos - width + 1))
+        ((start >= 0)) || start=0
+        shown=${value:start:width}
+        tail=$((${#shown} - pos + start))
+        printf '\r\033[2K  %s: %s' "$label" "$shown" >&2
+        ((tail <= 0)) || printf '\033[%sD' "$tail" >&2
+        read_key
+        case $key in
+            ENTER) prompt_value=$value; printf '\n' >&2; return 0 ;;
+            ESC|EOF) printf '\n' >&2; return 1 ;;
+            LEFT) ((pos <= 0)) || pos=$((pos - 1)) ;;
+            RIGHT) ((pos >= ${#value})) || pos=$((pos + 1)) ;;
+            HOME|$'\001') pos=0 ;;
+            END|$'\005') pos=${#value} ;;
+            BACKSPACE)
+                if ((pos > 0)); then
+                    value="${value:0:pos-1}${value:pos}"
+                    pos=$((pos - 1))
+                fi ;;
+            DELETE) value="${value:0:pos}${value:pos+1}" ;;
+            $'\025') value=${value:pos}; pos=0 ;;
+            $'\013') value=${value:0:pos} ;;
+            *)
+                if [[ ${#key} == 1 && $key == [[:print:]] ]]; then
+                    value="${value:0:pos}$key${value:pos}"
+                    pos=$((pos + 1))
+                fi ;;
+        esac
+    done
+}
+
 # Prompts for a line of text in the normal screen (suspending alt-screen cleanly
 # while active). Sets prompt_value; returns 1 on EOF/cancel.
 tui_prompt_line() {
@@ -210,13 +249,19 @@ tui_prompt_line() {
     tui_suspend
     printf '\n  %s%s%s\n' "$style_bold" "$title" "$style_reset" >&2
     [[ -z $hint ]] || printf '  %s%s%s\n' "$style_dim" "$hint" "$style_reset" >&2
+    if [[ ${5:-} == edit ]]; then
+        local status=0
+        tui_edit_line "$label" "$default" || status=$?
+        [[ -z $was_active ]] || tui_resume
+        return "$status"
+    fi
     if [[ -n $default ]]; then
         printf '  %s [%s]: ' "$label" "$default" >&2
     else
         printf '  %s: ' "$label" >&2
     fi
     prompt_value=''
-    if ! IFS= read -r prompt_value; then
+    if ! IFS= read -er prompt_value; then
         [[ -z $was_active ]] || tui_resume
         return 1
     fi
@@ -289,8 +334,8 @@ tui_pick_list() {
 usage() {
     cat <<'EOF'
 Usage: sbxw ls
-       sbxw opencode [NAME] [--new] [--gitea] [--no-folder] [--model MODEL] [--instructions PATH [--instructions-mode file|tree]] [--attach PATH...] [--ro] [--once] [--save-profile PROFILE] [-- AGENT_ARGS...]
-       sbxw copilot  [NAME] [--new] [--gitea] [--no-folder] [--model MODEL] [--instructions PATH [--instructions-mode file|tree]] [--attach PATH...] [--ro] [--once] [--save-profile PROFILE] [-- AGENT_ARGS...]
+       sbxw opencode [NAME] [--new] [--gitea] [--no-folder] [--model MODEL] [--instructions FILE] [--attach PATH...] [--ro] [--once] [--save-profile PROFILE] [-- AGENT_ARGS...]
+       sbxw copilot  [NAME] [--new] [--gitea] [--no-folder] [--model MODEL] [--instructions FILE] [--attach PATH...] [--ro] [--once] [--save-profile PROFILE] [-- AGENT_ARGS...]
        sbxw --profile PROFILE [NAME] [options]
        sbxw attach NAME PATH... [--ro]
        sbxw detach NAME PATH...
@@ -335,14 +380,10 @@ Options for opencode and copilot:
   --new       Create another sandbox for this folder instead of reopening the
               one that exists. If the name is taken, it gets a suffix: project-2.
               Without NAME, the folder's name is suggested.
-  --instructions PATH
-              Give the agent the instructions in folder PATH. sbxw writes a copy
-              of the AGENTS.md there into its cache and mounts only that copy,
-              read-only. The source folder is never mounted. The copy is
-              detached when the agent exits.
-  --instructions-mode file|tree
-              file (default) uses PATH/AGENTS.md. tree combines every AGENTS.md
-              below PATH, in path order, each with a comment naming its file.
+  --instructions FILE
+              Attach any .md or .txt file as native agent instructions. Only a
+              cached copy is mounted, read-only, and detached on exit. The
+              source folder is never mounted. Folder/tree modes were removed.
   --model M   Use model M for this launch, instead of the setting for the agent.
   --save-profile P
               Save the agent and options given on this command to profile P,
@@ -360,13 +401,13 @@ Per-sandbox settings are locked in ~/.config/sbxw/sandboxes/NAME.env (edited
 through the menu's Edit screen). Profiles are KEY=value files in
 ~/.config/sbxw/profiles (or under $XDG_CONFIG_HOME/sbxw/profiles), and are read,
 never run. Keys: agent (opencode or copilot), no-folder, gitea (true or false),
-model, instructions, and instructions-mode. Start a launch from a profile with sbxw --profile NAME [SANDBOX] [options]. --model on
+model and instructions (a file path). Start a launch from a profile with sbxw --profile NAME [SANDBOX] [options]. --model on
 the command line overrides the profile's model. --gitea and --no-folder can add
 to a profile, but cannot switch off a flag the profile sets. Profiles hold no
 secrets.
 
-Inside herdr (HERDR_ENV=1), the agent's sbx command is started with
-HERDR_AGENT set to the agent's name, for that command only.
+With SBXW_HERDR=1, the agent's sbx command is started with HERDR_AGENT set to
+the agent's name, for that command only.
 
 An existing sandbox always opens as it is, regardless of the current folder.
 When you open an existing sandbox from a folder it does not have, you are asked
@@ -394,6 +435,7 @@ a comment. Available settings:
   SBXW_MCP_SERVERS             MCP servers to load, space separated. Default xcode exa.
   SBXW_COPILOT_MODEL           Copilot default model. Default auto.
   SBXW_COPILOT_TIER            Copilot Auto tier: efficiency, balance, or intelligence. Default balance.
+  SBXW_HERDR                   Set to 1 to mark agent launches for herdr (HERDR_AGENT). Default 0.
   GITEA_HOST                   Gitea host, such as git.example.com. Read from the environment, then
                                this file. If neither has it, sbxw asks for it on the first --gitea
                                and saves it here.

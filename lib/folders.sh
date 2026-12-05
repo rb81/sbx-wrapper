@@ -25,12 +25,45 @@ empty_record='{"version":1,"attachments":[]}'
 
 # Reads the folder record from the sandbox into record. Starts the sandbox.
 read_record() {
-    local name=$1 json
-    json=$(sbx exec "$name" sh -c 'cat /etc/sbxw/attachments.json 2>/dev/null || printf "%s\n" "$1"' sh "$empty_record") ||
-        die "Could not read the folder record in $name."
-    jq -e '.version == 1 and (.attachments | type == "array")' <<<"$json" >/dev/null 2>&1 ||
-        die "The folder record in $name is not valid. Remove /etc/sbxw/attachments.json in the sandbox to reset it."
-    record=$json
+    local name=$1 raw json attempt
+    local begin='__SBXW_RECORD_BEGIN__' end='__SBXW_RECORD_END__'
+    for attempt in 1 2; do
+        raw=$(sbx exec "$name" sh -c '
+            set -eu
+            printf "%s\n" "$2"
+            if [ -e /etc/sbxw/attachments.json ]; then
+                cat /etc/sbxw/attachments.json
+            else
+                printf "%s\n" "$1"
+            fi
+            printf "\n%s\n" "$3"
+        ' sh "$empty_record" "$begin" "$end") ||
+            die "Could not read the folder record in $name. Check sbx diagnostics above; the record was not changed."
+        if [[ $raw == *"$begin"$'\n'*$'\n'"$end"* ]]; then
+            json=${raw#*"$begin"$'\n'}
+            json=${json%%$'\n'"$end"*}
+            if jq -se '
+                length == 1 and (.[0] |
+                    .version == 1 and
+                    (.attachments | type == "array" and all(.[];
+                        (.path | type == "string" and startswith("/") and
+                            (contains(":") | not) and (contains("\n") | not)) and
+                        (.mode == "ro" or .mode == "rw") and
+                        (.lifetime == "once" or .lifetime == "always"))))
+            ' <<<"$json" >/dev/null 2>&1; then
+                if [[ $raw != "$begin"$'\n'"$json"$'\n'"$end" ]]; then
+                    printf 'sbxw: ignored sandbox startup output outside the folder record in %s.\n' "$name" >&2
+                fi
+                record=$json
+                return 0
+            fi
+        fi
+        if [[ $attempt == 1 ]]; then
+            printf 'sbxw: could not validate the folder record in %s; retrying without changing it.\n' "$name" >&2
+            sleep 1
+        fi
+    done
+    die "The folder record in $name is not valid after retrying. It was left unchanged. Inspect it with: sbx exec $name cat /etc/sbxw/attachments.json. Check sbx policy ls if a network preset prompt recurs; do not delete settings or reset policy to fix startup output."
 }
 
 # Writes the folder record as root. Returns non-zero on failure.

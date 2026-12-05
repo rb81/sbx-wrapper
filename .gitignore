@@ -1,1 +1,18 @@
 .DS_Store
+Thumbs.db
+
+# Local-only workspace data
+.local/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build and dependency output
+node_modules/
+dist/
+build/
+coverage/

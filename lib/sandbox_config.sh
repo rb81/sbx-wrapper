@@ -18,12 +18,11 @@ reset_sandbox_config_vars() {
     sbx_cfg_copilot_tier=''
     sbx_cfg_mcp_servers=''
     sbx_cfg_instructions=''
-    sbx_cfg_instructions_mode=''
 }
 
 # Loads per-sandbox settings for sandbox $1 into sbx_cfg_* variables.
 load_sandbox_config() {
-    local file i key value
+    local file i key value legacy_mode=''
     reset_sandbox_config_vars
     file=$(sandbox_config_file "$1")
     [[ -f $file ]] || return 0
@@ -66,11 +65,13 @@ load_sandbox_config() {
                 sbx_cfg_instructions=$value ;;
             instructions-mode)
                 case $value in
-                    ''|file|tree) sbx_cfg_instructions_mode=$value ;;
+                    ''|file|tree) legacy_mode=$value ;;
                     *) die "Invalid instructions-mode in $file: $value" ;;
                 esac ;;
         esac
     done
+    stored_instructions_path "$sbx_cfg_instructions" "$legacy_mode" "$file"
+    sbx_cfg_instructions=$stored_instructions
 }
 
 # Saves sbx_cfg_* variables for sandbox $1. Removes the file when everything is
@@ -80,7 +81,7 @@ save_sandbox_config() {
     file=$(sandbox_config_file "$1")
     for val in "$sbx_cfg_model" "$sbx_cfg_default_agent" "$sbx_cfg_theme" \
         "$sbx_cfg_theme_mode" "$sbx_cfg_copilot_tier" "$sbx_cfg_mcp_servers" \
-        "$sbx_cfg_instructions" "$sbx_cfg_instructions_mode"; do
+        "$sbx_cfg_instructions"; do
         [[ -z $val ]] || { has_any=1; break; }
     done
     if [[ -z $has_any ]]; then
@@ -97,7 +98,6 @@ save_sandbox_config() {
         [[ -z $sbx_cfg_copilot_tier ]] || printf 'copilot-tier=%s\n' "$sbx_cfg_copilot_tier"
         [[ -z $sbx_cfg_mcp_servers ]] || printf 'mcp-servers=%s\n' "$sbx_cfg_mcp_servers"
         [[ -z $sbx_cfg_instructions ]] || printf 'instructions=%s\n' "$sbx_cfg_instructions"
-        [[ -z $sbx_cfg_instructions_mode ]] || printf 'instructions-mode=%s\n' "$sbx_cfg_instructions_mode"
     } > "$tmp"
     mv -- "$tmp" "$file"
 }
@@ -113,7 +113,7 @@ sandbox_config_summary() {
     local name=$1 parts=()
     load_sandbox_config "$name"
     [[ -z $sbx_cfg_model ]] || parts+=("model:$sbx_cfg_model")
-    [[ -z $sbx_cfg_instructions ]] || parts+=("AGENTS.md:${sbx_cfg_instructions_mode:-file}")
+    [[ -z $sbx_cfg_instructions ]] || parts+=("instructions:$(basename -- "$sbx_cfg_instructions")")
     [[ -z $sbx_cfg_default_agent ]] || parts+=("agent:$sbx_cfg_default_agent")
     [[ -z $sbx_cfg_theme ]] || parts+=("theme:$sbx_cfg_theme")
     [[ -z $sbx_cfg_mcp_servers ]] || parts+=("mcp:$sbx_cfg_mcp_servers")
@@ -155,6 +155,5 @@ apply_sandbox_config() {
     fi
     if [[ -z ${instructions_path:-} && -n $sbx_cfg_instructions ]]; then
         instructions_path=$sbx_cfg_instructions
-        instructions_mode=${sbx_cfg_instructions_mode:-file}
     fi
 }

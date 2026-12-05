@@ -221,70 +221,24 @@ pick_mcp_servers() {
     done
 }
 
-# Configures AGENTS.md source folder & mode interactively.
-# Args: CURRENT_PATH CURRENT_MODE DEFAULT_DIR
-# Sets picked_instructions_path and picked_instructions_mode. Returns 0 or 1.
+# Sets picked_instructions_path to one optional instructions file, or empty.
 configure_instructions_tui() {
-    local cur_path=$1 cur_mode=${2:-file} fallback_dir=${3:-$workspace}
-    local current_choice=off
-    [[ -z $cur_path ]] || current_choice=$cur_mode
-    tui_pick_list "sbxw  ·  Instructions (AGENTS.md)" "Read-only copy" "$current_choice" -- \
-        "off|Off (none)|Do not mount an extra AGENTS.md" \
-        "file|Single file (file mode)|Mount a read-only copy of PATH/AGENTS.md" \
-        "tree|Folder tree (tree mode)|Combine every AGENTS.md below PATH in path order, read-only" || return 1
-
-    if [[ $picked_value == off ]]; then
-        picked_instructions_path=''
-        picked_instructions_mode=''
-        return 0
-    fi
-    local chosen_mode=$picked_value
-    local suggest=${cur_path:-$fallback_dir}
-    local raw expanded resolved
+    local suggest=$1 expanded
     while :; do
-        tui_prompt_line "Instructions source folder ($chosen_mode mode)" "Folder path" \
-            "$(short_path "$suggest")" \
-            "The source folder is never mounted; only a generated AGENTS.md copy is mounted read-only." || return 1
-        raw=${prompt_value:-$suggest}
-        expanded=$(expand_tilde "$raw")
-        if [[ -z $expanded || $expanded == *:* || ! -d $expanded ]]; then
-            tui_suspend
-            printf '  %sNot a valid folder: %s%s\n' "$style_yellow" "$expanded" "$style_reset" >&2
-            tui_pause "Press any key to try again..."
-            tui_resume
-            continue
+        tui_prompt_line "Additional instructions" "File path" "$(short_path "$suggest")" \
+            "Choose a .md or .txt file. Empty skips this file; SBXW sandbox context still applies. Esc cancels." edit || return 1
+        expanded=$(expand_tilde "$prompt_value")
+        if [[ -z $expanded ]]; then
+            picked_instructions_path=''
+            return 0
         fi
-        resolved=$(cd -- "$expanded" && pwd -P)
-        if [[ $chosen_mode == file && ! -f $resolved/AGENTS.md ]]; then
-            tui_suspend
-            printf '  %sNo AGENTS.md found in %s.%s\n' "$style_yellow" "$resolved" "$style_reset" >&2
-            printf '  Keep this path anyway (you can add AGENTS.md before launching)? [y/N]: ' >&2
-            local yn=''
-            IFS= read -r yn || yn=''
-            tui_resume
-            case $yn in
-                y|Y|yes|YES|Yes) ;;
-                *) continue ;;
-            esac
-        elif [[ $chosen_mode == tree ]]; then
-            local any_md
-            any_md=$(find "$resolved" -name AGENTS.md -type f 2>/dev/null | head -n 1 || true)
-            if [[ -z $any_md ]]; then
-                tui_suspend
-                printf '  %sNo AGENTS.md found anywhere under %s.%s\n' "$style_yellow" "$resolved" "$style_reset" >&2
-                printf '  Keep this path anyway? [y/N]: ' >&2
-                local yn=''
-                IFS= read -r yn || yn=''
-                tui_resume
-                case $yn in
-                    y|Y|yes|YES|Yes) ;;
-                    *) continue ;;
-                esac
-            fi
+        if picked_instructions_path=$(resolve_instructions "$expanded"; printf '%s' "$resolved_instructions"); then
+            return 0
         fi
-        picked_instructions_path=$resolved
-        picked_instructions_mode=$chosen_mode
-        return 0
+        suggest=$prompt_value
+        tui_suspend
+        tui_pause "Press any key to try again..."
+        tui_resume
     done
 }
 
@@ -313,7 +267,7 @@ setup_hub_menu() {
 # Interactive editor for ~/.config/sbxw/config global defaults.
 setup_defaults_menu() {
     local sel=0 msg='' key
-    local keys=(oc_model oc_providers oc_agent oc_theme oc_theme_mode cp_model cp_tier mcps gitea_host back)
+    local keys=(oc_model oc_providers oc_agent oc_theme oc_theme_mode cp_model cp_tier mcps herdr gitea_host back)
     local count=${#keys[@]}
     tui_enter
     while :; do
@@ -356,6 +310,10 @@ setup_defaults_menu() {
                     label="Default MCP servers"
                     val="$SBXW_MCP_SERVERS"
                     hint="Loaded on every launch unless a sandbox overrides them (SBXW_MCP_SERVERS)" ;;
+                herdr)
+                    label="herdr"
+                    if [[ $SBXW_HERDR == 1 ]]; then val=on; else val=off; fi
+                    hint="Mark agent launches with HERDR_AGENT so herdr can detect them (SBXW_HERDR)" ;;
                 gitea_host)
                     label="Gitea host"
                     val="${GITEA_HOST:-(not set)}"
@@ -487,6 +445,16 @@ setup_defaults_menu() {
                             fi
                             save_setting SBXW_MCP_SERVERS "$SBXW_MCP_SERVERS"
                             msg="Saved default MCP servers."
+                        fi ;;
+                    herdr)
+                        if [[ $SBXW_HERDR == 1 ]]; then
+                            SBXW_HERDR=0
+                            save_setting SBXW_HERDR 0
+                            msg="herdr marking off."
+                        else
+                            SBXW_HERDR=1
+                            save_setting SBXW_HERDR 1
+                            msg="herdr marking on."
                         fi ;;
                     gitea_host)
                         if tui_prompt_line "Gitea host" "Host without https:// (empty = clear)" "${GITEA_HOST:-}" \

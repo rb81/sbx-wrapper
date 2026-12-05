@@ -28,12 +28,12 @@ harness_supports() {
     [[ " $(harness_features "$1") " == *" $2 "* ]]
 }
 
-# Runs sbx for the agent $1 with the remaining arguments. Inside herdr
-# (HERDR_ENV=1) the agent name goes in HERDR_AGENT, for that command only.
+# Runs sbx for the agent $1 with the remaining arguments. With SBXW_HERDR=1 the
+# agent name goes in HERDR_AGENT, for that command only.
 harness_sbx() {
     local agent=$1
     shift
-    if [[ ${HERDR_ENV:-} == 1 ]]; then
+    if [[ ${SBXW_HERDR:-0} == 1 ]]; then
         env HERDR_AGENT="$agent" sbx "$@"
     else
         sbx "$@"

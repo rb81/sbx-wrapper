@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 config_file=${SBXW_CONFIG:-"${XDG_CONFIG_HOME:-$HOME/.config}/sbxw/config"}
-setting_keys=' SBXW_OPENCODE_MODEL SBXW_OPENCODE_PROVIDERS SBXW_OPENCODE_DEFAULT_AGENT SBXW_OPENCODE_THEME SBXW_OPENCODE_THEME_MODE SBXW_MCP_SERVERS SBXW_COPILOT_MODEL SBXW_COPILOT_TIER GITEA_HOST '
+setting_keys=' SBXW_OPENCODE_MODEL SBXW_OPENCODE_PROVIDERS SBXW_OPENCODE_DEFAULT_AGENT SBXW_OPENCODE_THEME SBXW_OPENCODE_THEME_MODE SBXW_MCP_SERVERS SBXW_COPILOT_MODEL SBXW_COPILOT_TIER SBXW_HERDR GITEA_HOST '
 
 # Reads KEY=value lines from file $1 into kv_keys and kv_values. Blank lines and
 # # comments are skipped. Keys must match the extended regex $2, or the file is
@@ -51,6 +51,7 @@ apply_defaults() {
     : "${SBXW_MCP_SERVERS:=${SBX_XCODE_MCP:-xcode} ${SBX_EXA_MCP:-exa}}"
     : "${SBXW_COPILOT_MODEL:=auto}"
     : "${SBXW_COPILOT_TIER:=balance}"
+    : "${SBXW_HERDR:=0}"
 }
 
 valid_model_name() {
@@ -103,6 +104,10 @@ validate_settings() {
     case $SBXW_COPILOT_TIER in
         efficiency|balance|intelligence) ;;
         *) die "SBXW_COPILOT_TIER must be efficiency, balance, or intelligence." ;;
+    esac
+    case $SBXW_HERDR in
+        0|1) ;;
+        *) die "SBXW_HERDR must be 0 or 1." ;;
     esac
     if [[ -n ${GITEA_HOST:-} ]]; then
         valid_gitea_host "$GITEA_HOST" ||
